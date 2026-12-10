@@ -20,6 +20,7 @@ from backend.services.chatbot import chat_engine
 from backend.services.chatbot.llm_service import (
     check_health,
     get_available_models,
+    normalize_json_floats,
     send_message as lm_send_message,
     stream_message as lm_stream_message,
     build_messages,
@@ -343,4 +344,7 @@ def _sse(event: str, payload: dict) -> str:
     parser and the network frame simple.  ``ensure_ascii=False`` preserves
     accented characters — chat messages are bilingual.
     """
-    return f"event: {event}\ndata: {json.dumps(payload, default=str, ensure_ascii=False)}\n\n"
+    data = json.dumps(
+        normalize_json_floats(payload), default=str, ensure_ascii=False, allow_nan=False
+    )
+    return f"event: {event}\ndata: {data}\n\n"

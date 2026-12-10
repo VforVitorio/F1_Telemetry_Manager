@@ -104,7 +104,6 @@ async def test_dispatch_guard_refuses_disallowed_tool(monkeypatch):
         ev
         async for ev in chat_engine._stream_tool_response(
             tool_call=tool_call,
-            assistant_msg={"tool_calls": [tool_call]},
             request_id="r1",
             base_messages=[],
             model=None,
@@ -136,7 +135,6 @@ async def test_dispatch_allows_allowlisted_tool(monkeypatch):
         ev
         async for ev in chat_engine._stream_tool_response(
             tool_call=tool_call,
-            assistant_msg={"tool_calls": [tool_call]},
             request_id="r1",
             base_messages=[],
             model=None,
