@@ -6,7 +6,7 @@ more conventional ``src/backend``, so we add the submodule root to
 package itself does at runtime via uvicorn's working directory.
 
 Also exposes the two integration fixtures the FakeOpenAI harness needs:
-``fake_openai`` (the scripted OpenAI stub bound to :1234) and
+``fake_openai`` (the scripted OpenAI stub bound to loopback) and
 ``chat_app_client`` (a bare FastAPI app carrying only the chat router).
 """
 
@@ -16,11 +16,8 @@ from pathlib import Path
 
 import pytest
 
-# Point the backend's LLM client at exactly where the FakeOpenAI stub binds
-# (127.0.0.1), before any backend module is imported.  llm_service reads
-# LM_STUDIO_HOST at import time and defaults to "localhost", which can resolve
-# to ::1 first while the stub only listens on IPv4 — pinning removes that
-# address-family ambiguity so the integration tests are deterministic on CI.
+# Pin the provider to loopback before importing backend modules. The fixture
+# below supplies the stub's reserved port.
 os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 os.environ["F1_LLM_PROVIDER"] = "lmstudio"
 os.environ["LLM_PROVIDER"] = "lmstudio"
@@ -79,19 +76,14 @@ def loopback_only(monkeypatch):
 
 
 @pytest.fixture
-def fake_openai():
-    """Start the FakeOpenAI stub on :1234 for one test, tear it down after.
+def fake_openai(monkeypatch):
+    """Run the real provider HTTP client against an isolated loopback stub."""
+    from backend.services.chatbot import llm_service
 
-    Skips (never fails) when :1234 is already bound — a dev running a real LM
-    Studio locally should not see red tests; CI runners always have the port
-    free.  Removing this collision entirely is the env-configurable-port
-    enabler (Testing T-3), deliberately out of scope here.
-    """
+    server = FakeOpenAIServer(port=0)
     try:
-        server = FakeOpenAIServer()
-    except OSError:
-        pytest.skip("port 1234 is occupied (a real LM Studio?) — FakeOpenAI cannot bind")
-    try:
+        monkeypatch.setattr(llm_service, "COMPLETIONS_URL", f"{server.url}/chat/completions")
+        monkeypatch.setattr(llm_service, "MODELS_URL", f"{server.url}/models")
         yield server
     finally:
         server.shutdown()

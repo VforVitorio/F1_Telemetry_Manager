@@ -9,7 +9,7 @@
 // Event sequence + stream_tokens   backend/services/chatbot/chat_engine.py (stream_response)
 // ToolMessageRequest fields        backend/models/tool_schemas.py
 // Wire-history / context pruning   backend/services/chatbot/llm_service.py (build_messages)
-//   (only reads chat_history text entries + context.{year,grand_prix,session,drivers})
+//   (reads history text, typed report evidence, and selected session context)
 
 import type { EventSourceMessage } from 'eventsource-parser'
 import { postStream } from './sse'
@@ -28,9 +28,7 @@ export interface ToolResult {
   summary: string
 }
 
-/** The only context keys `build_messages` reads (llm_service.py:474-483) — the
- *  backend silently ignores anything else, so widening this shape would just
- *  be dead weight on the wire. */
+/** The session context keys consumed by the backend prompt builder. */
 export interface ChatContextPayload {
   year?: number
   grand_prix?: string
@@ -38,25 +36,28 @@ export interface ChatContextPayload {
   drivers?: string[]
 }
 
-/**
- * One wire-history entry. TEXT ONLY by construction (design-audit #39 finding
- * 4.3): Streamlit's history also carries `tool_result` and `image` entries, and
- * the image one LEAKS raw base64 into the LLM prompt because `build_messages`
- * only filters on `type != 'tool_result'`, never on `type == 'image'` — and
- * `ToolMessageRequest` has no server-side history validator to catch it
- * (unlike `ChatRequest`, `chat_models.py:43-63`). Since this shape cannot
- * represent an image or a tool result at all, that leak cannot be
- * reintroduced by accident on the client side either.
- */
+/** Past text accompanying a live chat turn. */
 export interface WireChatMessage {
   role: 'user' | 'assistant'
   content: string
 }
 
+type ReportEvidence =
+  { summary: string } | { data: Record<string, unknown> } | { preview: string; truncated: true }
+
+interface ReportToolHistoryEntry {
+  role: 'user'
+  type: 'report_tool_result'
+  tool_name: string
+  content: ReportEvidence
+}
+
+type ReportHistoryEntry = WireChatMessage | ReportToolHistoryEntry
+
 export interface ToolMessageRequestBody {
   text: string
   image?: string
-  chat_history?: WireChatMessage[]
+  chat_history?: ReportHistoryEntry[]
   context?: ChatContextPayload
   model?: string
   temperature?: number
@@ -116,7 +117,7 @@ function toToolResult(raw: unknown): ToolResult | null {
 }
 
 /** Parse a frame's JSON payload, tolerating the bare `NaN`/`Infinity` literals
- *  Python's `json.dumps` emits for non-finite floats (predict_pace's
+ *  older backends emitted for non-finite floats (predict_pace's
  *  `delta_vs_median` is documented NaN at new circuits) — strictly invalid
  *  JSON that would otherwise silently drop the whole tool_result frame. The
  *  strict parse runs first, so well-formed frames never pay for the fallback;
@@ -196,23 +197,11 @@ export interface HistorySourceMessage {
   role: 'user' | 'assistant'
   type: 'text' | 'tool_result'
   content: string
-  /** Present only on a `tool_result` message. `buildWireHistory` ignores it (a
-   *  live turn's own `chat_history` stays text-only); `buildReportHistory`
-   *  reads it to fold the tool run into a one-line summary, falling back to
-   *  `data` because the engine only fills the summary field on a FAILED call. */
+  /** Source and data for a past tool run included in report history. */
   toolResult?: { tool_name: string; data?: Record<string, unknown> }
 }
 
-/**
- * Build the `chat_history` wire payload from the store's message list. TEXT
- * ONLY: `tool_result` entries are dropped (dead weight server-side anyway —
- * `build_messages` already filters them out, `llm_service.py:499`) and there is
- * no `image` variant in `WireChatMessage` to leak in the first place. Also
- * self-caps to the bounds `ChatRequest` enforces server-side but
- * `ToolMessageRequest` does not (`chat_models.py:20-21,43-63` vs
- * `tool_schemas.py:216-231`) — the SPA cannot rely on a validator that is not
- * actually wired up for this endpoint.
- */
+/** Keep bounded text history for live turns. */
 export function buildWireHistory(messages: HistorySourceMessage[]): WireChatMessage[] {
   const textOnly = messages
     .filter((m) => m.type === 'text' && m.content.trim() !== '')
@@ -225,7 +214,7 @@ export function buildWireHistory(messages: HistorySourceMessage[]): WireChatMess
 const REPORT_INSTRUCTION =
   'Generate a comprehensive Markdown summary report of our conversation, with ' +
   'sections for the questions asked, the data analysed, and the strategic ' +
-  'conclusions reached.'
+  'conclusions reached. Use only the supplied history as evidence for the report.'
 
 /** Requested `max_tokens` for a report: the backend clamps every
  *  `ToolMessageRequest` to `F1_CHAT_MAX_TOKENS` (2048 by default,
@@ -237,36 +226,33 @@ const REPORT_TEMPERATURE = 0.4
 
 /** One chat bubble's worth of raw tool output is plenty of report evidence —
  *  chart payloads (race_data et al.) run to hundreds of rows otherwise. */
-const TOOL_LINE_MAX_CHARS = 600
+const TOOL_EVIDENCE_MAX_CHARS = 600
 
-/** The evidence line for one past tool run: the engine's own summary when it
- *  sent one, otherwise the (truncated) raw data. The fallback is load-bearing,
- *  not defensive: the engine sets `summary: tool_error or ""` — it is ONLY
- *  ever non-empty on a failed call — so without reading `data` no successful
- *  tool run would ever reach the report at all. */
-function toolEvidenceLine(m: HistorySourceMessage): string {
-  const summary = m.content.trim()
-  if (summary !== '') return summary
-  const data = m.toolResult?.data
-  if (!data || Object.keys(data).length === 0) return ''
-  return JSON.stringify(data).slice(0, TOOL_LINE_MAX_CHARS)
+/** Successful runs carry data. Failed runs carry the engine's error summary. */
+function reportEvidence(message: HistorySourceMessage): ReportEvidence | undefined {
+  const data = message.toolResult?.data
+  const summary = message.content
+  const evidence = summary.trim()
+    ? { summary }
+    : data && Object.keys(data).length > 0
+      ? { data }
+      : undefined
+  if (!evidence || JSON.stringify(evidence).length <= TOOL_EVIDENCE_MAX_CHARS) return evidence
+
+  let preview = (summary.trim() ? summary : JSON.stringify(data)).slice(0, TOOL_EVIDENCE_MAX_CHARS)
+  while (JSON.stringify({ preview, truncated: true }).length > TOOL_EVIDENCE_MAX_CHARS) {
+    preview = preview.slice(0, Math.floor(preview.length / 2))
+  }
+  return { preview, truncated: true }
 }
 
-/**
- * Build the `chat_history` for a one-shot report request. Unlike
- * `buildWireHistory` (which drops `tool_result` entries entirely — dead weight
- * server-side for a live turn), a report is SUPPOSED to summarise "the data
- * analysed", so each past tool run is folded into a short assistant line
- * ("[predict_tire] {...deg_rate, cliff...}"). Without this, `generate_report`
- * still only ever sees prose: `build_messages` drops raw `tool_result` entries
- * either way (`llm_service.py:499`), so nothing else describes what ran.
- */
-export function buildReportHistory(messages: HistorySourceMessage[]): WireChatMessage[] {
-  const withToolLines = messages.flatMap((m): WireChatMessage[] => {
+/** Include past tool runs as typed evidence for the server's report prompt. */
+export function buildReportHistory(messages: HistorySourceMessage[]): ReportHistoryEntry[] {
+  const history = messages.flatMap((m): ReportHistoryEntry[] => {
     if (m.type === 'tool_result' && m.toolResult) {
-      const evidence = toolEvidenceLine(m)
-      return evidence !== ''
-        ? [{ role: 'assistant', content: `[${m.toolResult.tool_name}] ${evidence}` }]
+      const content = reportEvidence(m)
+      return content
+        ? [{ role: 'user', type: 'report_tool_result', tool_name: m.toolResult.tool_name, content }]
         : []
     }
     if (m.type === 'text' && m.content.trim() !== '') {
@@ -274,11 +260,11 @@ export function buildReportHistory(messages: HistorySourceMessage[]): WireChatMe
     }
     return []
   })
-  return withToolLines.slice(-MAX_HISTORY_MESSAGES)
+  return history.slice(-MAX_HISTORY_MESSAGES)
 }
 
 export interface GenerateReportOptions {
-  chatHistory: WireChatMessage[]
+  chatHistory: ReportHistoryEntry[]
   context?: ChatContextPayload
   signal?: AbortSignal
 }
