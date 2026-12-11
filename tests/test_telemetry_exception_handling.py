@@ -125,6 +125,56 @@ def test_circuit_processing_logs_fixed_failure_category(
     assert caplog.messages == [f"Telemetry processing failed ({category})"] * 2
 
 
+def test_circuit_processing_uses_first_successful_driver_as_reference(monkeypatch):
+    point_count = 30
+    telemetry = pd.DataFrame(
+        {
+            "X": range(point_count),
+            "Y": [0.0] * point_count,
+            "Speed": [200.0] * point_count,
+        }
+    )
+
+    class FastestLap:
+        @staticmethod
+        def get_telemetry():
+            return telemetry
+
+    class LapCollection:
+        empty = False
+
+        def __init__(self, driver):
+            self.driver = driver
+
+        def pick_fastest(self):
+            if self.driver == "NOR":
+                raise RuntimeError("telemetry unavailable")
+            return FastestLap()
+
+    class Laps:
+        @staticmethod
+        def pick_drivers(drivers):
+            return LapCollection(drivers[0])
+
+    class CircuitInfo:
+        rotation = 0
+
+    class Session:
+        laps = Laps()
+
+        @staticmethod
+        def get_circuit_info():
+            return CircuitInfo()
+
+    monkeypatch.setattr(race_telemetry_service, "get_loaded_session", lambda *_args: Session())
+    result = get_circuit_domination_data(2025, "Australia", "R", ["NOR", "PIA"])
+
+    assert len(result["x"]) == point_count
+    assert len(result["y"]) == point_count
+    assert len(result["colors"]) == point_count - 1
+    assert [driver["driver"] for driver in result["drivers"]] == ["NOR", "PIA"]
+
+
 def test_get_available_sessions_skips_only_unavailable_session_names(monkeypatch):
     class EventStub:
         def get_session(self, session_name):

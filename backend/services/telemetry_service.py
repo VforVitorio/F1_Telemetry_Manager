@@ -189,7 +189,7 @@ def get_circuit_domination_data(
         raise ValueError("No valid telemetry data found for any driver")
 
     # Use the first driver's coordinates as reference (all circuits should align)
-    reference_driver = drivers[0]
+    reference_driver = next(iter(driver_telemetry))
     x_circuit = driver_telemetry[reference_driver]['x']
     y_circuit = driver_telemetry[reference_driver]['y']
 
