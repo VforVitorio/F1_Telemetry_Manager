@@ -84,7 +84,7 @@ async def compare_drivers(
         HTTPException: If session/driver data not found or no valid fastest lap available
     """
     try:
-        logger.info(f"Comparing fastest laps: {driver1} vs {driver2} - {year} {gp} {session}")
+        logger.info("Starting fastest-lap comparison")
 
         # Initialize metadata
         qualifying_phase = None
@@ -132,7 +132,7 @@ async def compare_drivers(
 
             else:
                 # No common phase - use overall fastest laps with warning
-                logger.warning(f"No common qualifying phase for {driver1} and {driver2}")
+                logger.warning("No common qualifying phase; using overall fastest laps")
 
                 driver1_phases = get_driver_qualifying_phases(driver1, fastf1_session)
                 driver2_phases = get_driver_qualifying_phases(driver2, fastf1_session)
@@ -152,9 +152,7 @@ async def compare_drivers(
             driver1_data = fetch_lap_telemetry(year, gp, session, driver1, use_fastest_lap=True)
             driver2_data = fetch_lap_telemetry(year, gp, session, driver2, use_fastest_lap=True)
 
-        logger.info(
-            f"Fetched telemetry: {driver1} ({len(driver1_data['x'])} points), {driver2} ({len(driver2_data['x'])} points)"
-        )
+        logger.info("Fetched telemetry for both comparison drivers")
 
         # Assign colors based on driver's team (F1 2024 official colors)
         driver1_color = get_driver_color(driver1)

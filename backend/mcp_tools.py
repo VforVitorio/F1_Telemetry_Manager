@@ -23,6 +23,7 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
+from backend.core.config import api_key, backend_internal_host, backend_port
 from backend.core.gp_paths import (
     InvalidGPError,
     resolve_race_dir,
@@ -410,7 +411,8 @@ def _catch_tool_input_error(fn):
             return str(exc)
         except InvalidGPError:
             return "Unknown GP or unavailable race path."
-        except Exception:
+        except Exception as exc:
+            logger.warning("MCP tool %s failed (%s)", fn.__name__, type(exc).__name__)
             raise ToolError(TOOL_ERROR) from None
 
     return wrapper
@@ -713,6 +715,18 @@ def get_lap_range(gp: str, driver: str, year: int = 2025) -> str:
 import httpx as _httpx  # noqa: E402
 
 
+class _InternalApiKeyAuth(_httpx.Auth):
+    """Apply the current process key to every generated internal API request."""
+
+    def auth_flow(self, request):
+        key = api_key()
+        if key:
+            request.headers["X-API-Key"] = key
+        else:
+            request.headers.pop("X-API-Key", None)
+        yield request
+
+
 def _mount_openapi_tools(app: Any | None = None) -> None:
     """Mount auto-generated MCP tools from the FastAPI OpenAPI spec.
 
@@ -775,11 +789,30 @@ def _read_openapi_spec(app: Any | None) -> dict[str, Any] | None:
 
 def _fetch_openapi_spec_http() -> dict[str, Any] | None:
     """Pull the OpenAPI document over HTTP — fallback path only."""
-    resp = _httpx.get("http://localhost:8000/openapi.json", timeout=30.0)
+    resp = _httpx.get(
+        f"{_internal_api_base_url()}/openapi.json",
+        headers=_internal_api_headers(),
+        timeout=30.0,
+        trust_env=False,
+    )
     if resp.status_code != 200:
         logger.warning("Could not fetch OpenAPI spec: HTTP %s", resp.status_code)
         return None
     return resp.json()
+
+
+def _internal_api_headers() -> dict[str, str]:
+    """Authenticate backend-to-backend calls without exposing the key to tools."""
+    key = api_key()
+    return {"X-API-Key": key} if key else {}
+
+
+def _internal_api_base_url() -> str:
+    """Address this process's own Uvicorn listener without environment proxies."""
+    host = backend_internal_host()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"http://{host}:{backend_port()}"
 
 
 # operationId → MCP tool name.  Each chat-facing endpoint sets an
@@ -835,12 +868,19 @@ def _register_openapi_tools(filtered_spec: dict[str, Any]) -> None:
     httpx default of 5 s would silently break the first call to any
     telemetry tool against an unseen GP/year.
     """
-    client = _httpx.AsyncClient(base_url="http://localhost:8000", timeout=300.0)
+    client = _httpx.AsyncClient(
+        base_url=_internal_api_base_url(),
+        headers=_internal_api_headers(),
+        auth=_InternalApiKeyAuth(),
+        timeout=300.0,
+        trust_env=False,
+    )
     sub = FastMCP.from_openapi(
         openapi_spec=filtered_spec,
         client=client,
         name="telemetry",
         mcp_names=_PHASE2_TOOL_NAMES,
+        mask_error_details=True,
     )
     mcp.mount(sub, namespace=None)
 

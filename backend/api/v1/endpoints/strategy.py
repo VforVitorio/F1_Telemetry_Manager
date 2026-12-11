@@ -386,7 +386,7 @@ def _get_race_laps_df(year: int, gp: str) -> Optional[pd.DataFrame]:
 
     path = race_dir / "laps.parquet"
     if not path.exists():
-        logger.warning("Raw race parquet not found: %s", path)
+        logger.warning("Raw race Parquet is unavailable")
         _RACE_LAPS_CACHE[key] = None
         return None
 
@@ -409,7 +409,7 @@ def _get_race_laps_df(year: int, gp: str) -> Optional[pd.DataFrame]:
     df["GP_Name"] = gp
 
     _RACE_LAPS_CACHE[key] = df
-    logger.info("Loaded raw race laps %s %d: %d rows", gp, year, len(df))
+    logger.info("Loaded raw race laps")
     return df
 
 
@@ -1406,7 +1406,7 @@ def _get_radio_runner(year: int, gp: str, laps_df: pd.DataFrame):
             disable_transcription=True,
         )
     except Exception as exc:  # noqa: BLE001 - corpus is optional; degrade to no RCM
-        logger.warning("Radio/RCM corpus unavailable for %s %d (%s)", gp, year, type(exc).__name__)
+        logger.warning("Radio/RCM corpus unavailable (%s)", type(exc).__name__)
     _RADIO_RUNNER_CACHE[key] = runner
     return runner
 
@@ -1577,7 +1577,7 @@ def _get_radio_transcripts(year: int, slug: str) -> dict:
         try:
             transcripts = json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
-            logger.warning("Unreadable transcript cache %s: %s", path, exc)
+            logger.warning("Transcript cache unreadable (%s)", type(exc).__name__)
 
     _RADIO_TRANSCRIPT_CACHE[key] = transcripts
     return transcripts
@@ -1597,7 +1597,15 @@ def radio_available_gps(year: int = 2025):
     slug_to_gp = {v: k for k, v in COUNTRY_SLUG_BY_GP.items()}
     # Deduplicate (Montreal/Montréal both map to canada)
     seen = {}
-    for slug in sorted(d.name for d in corpus.iterdir() if d.is_dir()):
+    slugs = []
+    for entry in corpus.iterdir():
+        try:
+            contained_entry = contained_data_path("processed", "race_radios", str(year), entry.name)
+        except InvalidGPError:
+            continue
+        if contained_entry.is_dir():
+            slugs.append(entry.name)
+    for slug in sorted(slugs):
         friendly = slug_to_gp.get(slug, slug.replace("_", " ").title())
         if friendly not in seen:
             seen[friendly] = slug

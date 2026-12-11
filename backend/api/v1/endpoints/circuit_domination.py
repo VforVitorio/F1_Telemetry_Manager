@@ -71,7 +71,7 @@ def get_circuit_domination(
             )
 
     try:
-        logger.info(f"Fetching circuit domination: {year} {gp} {session} {driver_list}")
+        logger.info("Fetching circuit domination telemetry")
 
         # Call service to get data
         data = get_circuit_domination_data(

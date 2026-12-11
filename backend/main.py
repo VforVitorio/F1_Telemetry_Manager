@@ -13,17 +13,41 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
-from backend.api.v1.endpoints import circuit_domination, comparison, telemetry, chat, strategy
-from backend.core.config import FRONTEND_URL, mcp_enabled
-from backend.core.auth import ApiKeyMiddleware, enforce_startup_security
-from backend.mcp_tools import mcp as mcp_server, _mount_openapi_tools
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from backend.api.v1.endpoints import chat, circuit_domination, comparison, strategy, telemetry
+from backend.core.auth import ApiKeyMiddleware, enforce_startup_security
+from backend.core.config import FRONTEND_URL, mcp_enabled
+from backend.mcp_tools import _mount_openapi_tools
+from backend.mcp_tools import mcp as mcp_server
 
 logger = logging.getLogger(__name__)
 
+
+class _LegacyMCPPathAliasMiddleware:
+    """Rewrite the previous doubled MCP prefix to the documented endpoint."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        if scope.get("type") == "http" and (path == "/mcp/mcp" or path.startswith("/mcp/mcp/")):
+            scope = dict(scope)
+            scope["path"] = path[4:]
+            if scope["path"] == "/mcp":
+                scope["path"] = "/mcp/"
+            raw_path = scope.get("raw_path")
+            if raw_path and raw_path.startswith(b"/mcp/mcp"):
+                scope["raw_path"] = raw_path[4:]
+                if scope["raw_path"] == b"/mcp":
+                    scope["raw_path"] = b"/mcp/"
+        await self.app(scope, receive, send)
+
+
 # Build the MCP ASGI sub-app (Streamable HTTP, FastMCP 3.x)
-mcp_app = mcp_server.http_app(path="/mcp")
+mcp_app = mcp_server.http_app(path="/")
 
 
 @asynccontextmanager
@@ -74,6 +98,9 @@ app.add_middleware(
 # dispatch; a router-level Depends could not reach the mounted sub-app).
 app.add_middleware(ApiKeyMiddleware)
 
+# Retain clients that used the old `/mcp/mcp` path while serving `/mcp` as documented.
+app.add_middleware(_LegacyMCPPathAliasMiddleware)
+
 # Add telemetry router
 app.include_router(telemetry.router, prefix="/api/v1")
 
@@ -97,7 +124,9 @@ app.include_router(strategy.router, prefix="/api/v1")
 if mcp_enabled():
     app.mount("/mcp", mcp_app)
 else:
-    logger.info("F1_MCP_ENABLED is off — external /mcp endpoint not mounted (chat tools still work in-process).")
+    logger.info(
+        "F1_MCP_ENABLED is off — external /mcp endpoint not mounted (chat tools still work in-process)."
+    )
 
 
 @app.get("/")

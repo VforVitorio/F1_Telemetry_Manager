@@ -36,7 +36,7 @@ bun run format:check
 ## Docker
 
 ```bash
-docker compose up webapp   # http://localhost:8501, nginx serves dist/ + proxies /api -> backend:8000
+docker compose up webapp   # http://127.0.0.1:8501, nginx serves dist/ + proxies /api -> backend:8000
 ```
 
 The current service directory is `webapp/`, and the legacy Streamlit tree is

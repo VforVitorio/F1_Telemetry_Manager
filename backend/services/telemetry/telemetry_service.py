@@ -50,10 +50,10 @@ def get_available_gps(year: int) -> List[str]:
         gp_events = schedule[schedule['EventFormat'] != 'testing']
         # Get unique event names
         gp_names = gp_events['EventName'].unique().tolist()
-        print(f"GPs found for {year}: {gp_names}")
+        print(f"Grand Prixs found: {len(gp_names)}")
         return gp_names
-    except Exception as e:
-        print(f"Error getting GPs for {year}: {e}")
+    except Exception as exc:
+        print(f"Grand Prix schedule lookup failed ({type(exc).__name__})")
         return []
 
 
@@ -87,10 +87,10 @@ def get_available_sessions(year: int, gp: str) -> List[str]:
             except ValueError:
                 continue
 
-        print(f"Available sessions for {year} {gp}: {sessions}")
+        print(f"Available sessions found: {len(sessions)}")
         return sessions if sessions else ['FP1', 'FP2', 'FP3', 'Q', 'R']
-    except Exception as e:
-        print(f"Error getting sessions for {year} {gp}: {e}")
+    except Exception as exc:
+        print(f"Session lookup failed ({type(exc).__name__})")
         return ['FP1', 'FP2', 'FP3', 'Q', 'R']
 
 
@@ -111,7 +111,7 @@ def get_available_drivers(year: int, gp: str, session: str) -> List[Dict[str, st
         laps = session_data.session_data.laps
 
         if laps.empty:
-            print(f"No lap data for {year} {gp} {session}")
+            print("No lap data found")
             return []
 
         # Get unique drivers
@@ -137,10 +137,10 @@ def get_available_drivers(year: int, gp: str, session: str) -> List[Dict[str, st
         # Sort alphabetically by code
         drivers.sort(key=lambda x: x['code'])
 
-        print(f"Drivers found for {year} {gp} {session}: {[d['code'] for d in drivers]}")
+        print(f"Drivers found: {len(drivers)}")
         return drivers
-    except Exception as e:
-        print(f"Error getting drivers for {year} {gp} {session}: {e}")
+    except Exception as exc:
+        print(f"Driver lookup failed ({type(exc).__name__})")
         return []
 
 
@@ -165,10 +165,10 @@ def get_lap_times(year: int, gp: str, session: str, drivers: List[str]) -> List[
         laps = session_data.get_driver_lap_times(drivers=drivers)
 
         if laps.empty:
-            print(f"No lap data for {year} {gp} {session} with drivers {drivers}")
+            print("No lap data found for the requested drivers")
             return []
 
-        print(f"Found {len(laps)} total laps for drivers {drivers}")
+        print(f"Found {len(laps)} total laps for {len(drivers)} requested drivers")
 
         # Filter for valid laps with telemetry
         # Only include laps that:
@@ -205,9 +205,7 @@ def get_lap_times(year: int, gp: str, session: str, drivers: List[str]) -> List[
                     lap_time_seconds = lap_time_td.total_seconds()
                 except AttributeError:
                     logger.warning(
-                        "Skipping lap %s for %s: unsupported LapTime type %s",
-                        lap.get('LapNumber', 'unknown'),
-                        lap.get('Driver', 'unknown'),
+                        "Skipping lap with unsupported LapTime type %s",
                         type(lap['LapTime']).__name__,
                     )
 
@@ -229,10 +227,8 @@ def get_lap_times(year: int, gp: str, session: str, drivers: List[str]) -> List[
 
         print(f"Lap times found: {len(result)} laps for {len(drivers)} drivers")
         return result
-    except Exception as e:
-        print(f"Error getting lap times for {year} {gp} {session}: {e}")
-        import traceback
-        traceback.print_exc()
+    except Exception as exc:
+        print(f"Lap time lookup failed ({type(exc).__name__})")
         return []
 
 
@@ -258,14 +254,14 @@ def get_lap_telemetry(year: int, gp: str, session: str, driver: str, lap_number:
         laps = session_data.get_driver_lap_times(drivers=[driver])
 
         if laps.empty:
-            print(f"No lap data for {driver} in {year} {gp} {session}")
+            print("No lap data found for the requested driver")
             return {}
 
         # Filter for the specific lap number
         lap = laps[laps['LapNumber'] == lap_number]
 
         if lap.empty:
-            print(f"No lap {lap_number} found for {driver}")
+            print("Requested lap was not found")
             return {}
 
         # Get the lap data
@@ -274,7 +270,7 @@ def get_lap_telemetry(year: int, gp: str, session: str, driver: str, lap_number:
         # Check if this is a valid lap (not in/out lap)
         # Skip laps that are pit laps or out laps as they often don't have complete telemetry
         if pd.notna(lap_data.get('PitInTime')) or pd.notna(lap_data.get('PitOutTime')):
-            print(f"Lap {lap_number} is a pit lap - telemetry may be incomplete")
+            print("Requested lap is a pit lap; telemetry may be incomplete")
             # Continue anyway but user should be aware
 
         # Try to get telemetry for the lap with error handling
@@ -283,17 +279,15 @@ def get_lap_telemetry(year: int, gp: str, session: str, driver: str, lap_number:
         try:
             # get_car_data() returns car telemetry without interpolation issues
             telemetry = lap_data.get_car_data()
-        except AttributeError as e:
-            print(f"AttributeError getting car data for lap {lap_number}: {e}")
+        except AttributeError as exc:
+            print(f"Car telemetry is unavailable ({type(exc).__name__})")
             return {}
-        except Exception as e:
-            print(f"Unexpected error getting car data for lap {lap_number}: {e}")
-            import traceback
-            traceback.print_exc()
+        except Exception as exc:
+            print(f"Car telemetry retrieval failed ({type(exc).__name__})")
             return {}
 
         if telemetry is None or telemetry.empty:
-            print(f"No telemetry data for lap {lap_number} of {driver}")
+            print("No telemetry data found for the requested lap")
             return {}
 
         # Add distance if not present (get_car_data doesn't always include it)
@@ -316,16 +310,16 @@ def get_lap_telemetry(year: int, gp: str, session: str, driver: str, lap_number:
 
                         # Assign back to telemetry DataFrame
                         telemetry.loc[mask, 'Distance'] = cumulative_distance
-                        print(f"✓ Calculated distance from GPS for lap {lap_number}")
+                        print("Calculated distance from GPS")
                     else:
                         # GPS exists but no valid data - try Speed/Time fallback
                         raise ValueError("No valid GPS data")
                 else:
                     # No GPS columns - try Speed/Time fallback
                     raise ValueError("No GPS columns available")
-            except Exception as gps_error:
+            except Exception:
                 # Fallback 2: Calculate from Speed and Time when GPS is not available
-                print(f"GPS not available for lap {lap_number}, calculating distance from Speed and Time")
+                print("GPS telemetry unavailable; trying Speed/Time distance fallback")
                 try:
                     if 'Speed' in telemetry.columns and 'Time' in telemetry.columns:
                         # Convert speed from km/h to m/s
@@ -343,21 +337,19 @@ def get_lap_telemetry(year: int, gp: str, session: str, driver: str, lap_number:
 
                         # Cumulative distance
                         telemetry['Distance'] = distance_increments.cumsum()
-                        print(f"✓ Calculated distance from Speed/Time for lap {lap_number}")
+                        print("Calculated distance from Speed/Time")
                     else:
-                        print(f"❌ Cannot calculate distance: missing Speed or Time columns for lap {lap_number}")
+                        print("Cannot calculate distance because Speed or Time is missing")
                         return {}
-                except Exception as e:
-                    print(f"❌ Could not calculate distance from Speed/Time for lap {lap_number}: {e}")
-                    import traceback
-                    traceback.print_exc()
+                except Exception as exc:
+                    logger.warning("Distance fallback failed (%s)", type(exc).__name__)
                     return {}
 
         # Verify we have minimum required columns
         required_columns = ['Speed']
         missing_cols = [col for col in required_columns if col not in telemetry.columns]
         if missing_cols:
-            print(f"Missing required columns for lap {lap_number}: {missing_cols}")
+            print(f"Telemetry is missing {len(missing_cols)} required columns")
             return {}
 
         # Convert telemetry to dict format
@@ -371,8 +363,8 @@ def get_lap_telemetry(year: int, gp: str, session: str, driver: str, lap_number:
             try:
                 # Time is a timedelta, convert to seconds
                 time_seconds = telemetry_clean['Time'].dt.total_seconds().tolist()
-            except Exception as e:
-                print(f"Could not convert Time to seconds: {e}")
+            except Exception as exc:
+                logger.warning("Time conversion failed (%s)", type(exc).__name__)
                 time_seconds = []
 
         result = {
@@ -390,14 +382,12 @@ def get_lap_telemetry(year: int, gp: str, session: str, driver: str, lap_number:
 
         # Verify we actually got data
         if not result['distance'] or not result['speed']:
-            print(f"Telemetry data is empty after processing for lap {lap_number}")
+            print("Telemetry data is empty after processing")
             return {}
 
-        print(f"Telemetry data retrieved for {driver} lap {lap_number}: {len(result['distance'])} data points")
+        print(f"Telemetry data retrieved: {len(result['distance'])} points")
         return result
 
-    except Exception as e:
-        print(f"Error getting telemetry for {driver} lap {lap_number}: {e}")
-        import traceback
-        traceback.print_exc()
+    except Exception as exc:
+        logger.error("Telemetry request failed (%s)", type(exc).__name__)
         return {}

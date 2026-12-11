@@ -6,13 +6,13 @@ using the FastF1 API. It handles GPS coordinate processing, circuit rotation,
 microsector calculation, and driver comparison.
 """
 
+import logging
+import warnings
+from typing import Dict, List, Optional, Tuple
+
+import fastf1
 import numpy as np
 import pandas as pd
-import fastf1
-from typing import Dict, List, Tuple, Optional
-import logging
-import os
-import warnings
 
 from backend.core.driver_colors import get_driver_color
 from backend.core.paths import get_data_root
@@ -98,20 +98,18 @@ def get_circuit_domination_data(
         ValueError: If session not found, no laps available, or invalid GP
         Exception: For other FastF1 errors
     """
-    logger.info(f"Loading session: {year} {gp} {session_type}")
+    logger.info("Loading telemetry session")
 
     # Load session
     try:
-        logger.info(
-            f"Requesting session from FastF1: {year} {gp} {session_type}")
+        logger.info("Requesting session from FastF1")
         # Reuse the process-wide session cache (parse once, shared with the
         # telemetry endpoints) instead of a fresh load per request.
         session = get_loaded_session(year, gp, session_type)
         logger.info("Session loaded successfully")
-    except Exception as e:
-        logger.error(f"Failed to load session: {e}", exc_info=True)
-        raise ValueError(
-            f"Session not found or failed to load: {year} {gp} {session_type}. Error: {str(e)}")
+    except Exception as exc:
+        logger.error("FastF1 session load failed (%s)", type(exc).__name__)
+        raise ValueError("Session not found or failed to load") from None
 
     # Get circuit info for rotation
     circuit_info = session.get_circuit_info()
@@ -121,8 +119,7 @@ def get_circuit_domination_data(
     # Get official track length
     track_length = OFFICIAL_TRACK_LENGTHS.get(gp)
     if not track_length:
-        logger.warning(
-            f"No official track length for {gp}, using calculated length")
+        logger.warning("No official track length; using calculated length")
 
     # Process telemetry for each driver
     driver_telemetry = {}
@@ -132,20 +129,18 @@ def get_circuit_domination_data(
             # Get fastest lap for this driver
             driver_laps = session.laps.pick_drivers([driver])
             if driver_laps.empty:
-                logger.warning(f"No laps found for driver {driver}")
+                logger.warning("No laps found for a requested driver")
                 continue
 
             fastest_lap = driver_laps.pick_fastest()
-            logger.info(f"Fastest lap for {driver}: {fastest_lap['LapTime']}")
+            logger.info("Fastest lap loaded")
 
             telemetry = fastest_lap.get_telemetry()
-            logger.info(
-                f"Telemetry shape for {driver}: {len(telemetry)} points")
+            logger.info("Telemetry points loaded: %d", len(telemetry))
 
             # Extract and clean GPS data
             if 'X' not in telemetry.columns or 'Y' not in telemetry.columns:
-                logger.error(
-                    f"GPS data not available in telemetry for {driver}")
+                logger.error("GPS data is not available in the telemetry response")
                 continue
 
             mask = ~np.isnan(telemetry['X']) & ~np.isnan(telemetry['Y'])
@@ -154,10 +149,10 @@ def get_circuit_domination_data(
             speed = telemetry['Speed'][mask].to_numpy()
 
             if len(x_orig) == 0:
-                logger.warning(f"No valid GPS data for driver {driver}")
+                logger.warning("No valid GPS data in the telemetry response")
                 continue
 
-            logger.info(f"Valid GPS points for {driver}: {len(x_orig)}")
+            logger.info("Valid GPS points loaded: %d", len(x_orig))
 
             # Apply rotation
             x_rot, y_rot = _apply_rotation(x_orig, y_orig, rotation_angle)
@@ -181,17 +176,20 @@ def get_circuit_domination_data(
                 'distance': cumulative_distance
             }
 
-            logger.info(f"Processed telemetry for {driver}: {len(x_m)} points")
+            logger.info("Processed telemetry points: %d", len(x_m))
 
-        except Exception as e:
-            logger.error(f"Failed to process driver {driver}: {e}")
+        except Exception as exc:
+            if isinstance(exc, (KeyError, ValueError)):
+                logger.error("Telemetry processing failed (invalid telemetry data)")
+            else:
+                logger.error("Telemetry processing failed (unexpected error)")
             continue
 
     if not driver_telemetry:
         raise ValueError("No valid telemetry data found for any driver")
 
     # Use the first driver's coordinates as reference (all circuits should align)
-    reference_driver = drivers[0]
+    reference_driver = next(iter(driver_telemetry))
     x_circuit = driver_telemetry[reference_driver]['x']
     y_circuit = driver_telemetry[reference_driver]['y']
 
@@ -285,7 +283,7 @@ def _calculate_microsector_dominance(
         List of hex color strings for each segment (length: num_points - 1)
     """
 
-    points_per_sector = num_points // num_microsectors
+    points_per_sector = max(num_points // num_microsectors, 1)
     logger.info(
         f"Calculating dominance: {num_microsectors} microsectors, {points_per_sector} points per sector")
 
@@ -347,13 +345,11 @@ def _get_lap_data(driver_laps, driver: str, lap_number: int, use_fastest_lap: bo
         ValueError: If lap not found
     """
     if use_fastest_lap:
-        # Get fastest lap for this driver
-        try:
-            lap = driver_laps.pick_fastest()
-            return lap
-        except Exception as e:
-            raise ValueError(
-                f"No valid fastest lap found for driver {driver}. Error: {str(e)}")
+        lap = driver_laps.pick_fastest()
+        lap_time = lap.get("LapTime") if lap is not None else None
+        if lap is None or lap.empty or pd.isna(lap_time):
+            raise ValueError("No valid fastest lap available")
+        return lap
     else:
         # Get specific lap by number
         if lap_number is None:
@@ -400,28 +396,24 @@ def fetch_lap_telemetry(
     Raises:
         ValueError: If session not found, no laps available, or lap not found
     """
-    lap_description = "fastest lap" if use_fastest_lap else f"lap {lap_number}"
-    logger.info(
-        f"Fetching lap telemetry: {year} {gp} {session_type} - {driver} {lap_description}")
+    logger.info("Fetching lap telemetry")
 
     # Load session (reuse the process-wide session cache)
     try:
         session = get_loaded_session(year, gp, session_type)
-        logger.info(f"Session loaded: {year} {gp} {session_type}")
-    except Exception as e:
-        logger.error(f"Failed to load session: {e}")
-        raise ValueError(
-            f"Session not found: {year} {gp} {session_type}. Error: {str(e)}")
+        logger.info("Telemetry session loaded")
+    except Exception as exc:
+        logger.error("FastF1 session load failed (%s)", type(exc).__name__)
+        raise ValueError("Session not found") from None
 
     # Get driver laps
     driver_laps = session.laps.pick_drivers([driver])
     if driver_laps.empty:
-        raise ValueError(f"No laps found for driver {driver}")
+        raise ValueError("No laps found for the requested driver")
 
     # Get the lap based on mode
     lap = _get_lap_data(driver_laps, driver, lap_number, use_fastest_lap)
-    logger.info(
-        f"Lap found: {driver} lap {lap['LapNumber']}, time: {lap['LapTime']}")
+    logger.info("Requested lap loaded")
 
     # Get telemetry
     telemetry = lap.get_telemetry()
@@ -432,8 +424,7 @@ def fetch_lap_telemetry(
 
     # Extract and clean GPS data
     if 'X' not in telemetry.columns or 'Y' not in telemetry.columns:
-        raise ValueError(
-            f"GPS data not available for {driver} lap {lap_number}")
+        raise ValueError("GPS data is not available for the requested lap")
 
     # Filter out NaN values
     mask = (~np.isnan(telemetry['X']) &
@@ -498,7 +489,7 @@ def get_driver_qualifying_phases(driver: str, session) -> List[str]:
         driver_result = results[results['Abbreviation'] == driver]
 
         if driver_result.empty:
-            logger.warning(f"Driver {driver} not found in session results")
+            logger.warning("Requested driver is not present in session results")
             return []
 
         phases = []
@@ -510,8 +501,8 @@ def get_driver_qualifying_phases(driver: str, session) -> List[str]:
 
         return phases
 
-    except Exception as e:
-        logger.error(f"Error getting qualifying phases for {driver}: {e}")
+    except Exception as exc:
+        logger.error("Qualifying phase lookup failed (%s)", type(exc).__name__)
         return []
 
 
@@ -530,17 +521,15 @@ def get_highest_common_q_phase(driver1: str, driver2: str, session) -> Optional[
     driver1_phases = get_driver_qualifying_phases(driver1, session)
     driver2_phases = get_driver_qualifying_phases(driver2, session)
 
-    logger.info(
-        f"Qualifying phases - {driver1}: {driver1_phases}, {driver2}: {driver2_phases}")
+    logger.info("Qualifying phase lookup completed")
 
     # Find highest common phase
     for phase in ['Q3', 'Q2', 'Q1']:
         if phase in driver1_phases and phase in driver2_phases:
-            logger.info(f"Highest common phase: {phase}")
+            logger.info("Highest common qualifying phase found")
             return phase
 
-    logger.warning(
-        f"No common qualifying phase found for {driver1} and {driver2}")
+    logger.warning("No common qualifying phase found")
     return None
 
 
@@ -566,25 +555,25 @@ def get_fastest_lap_in_q_phase(driver: str, phase: str, session):
         driver_laps = session.laps.pick_drivers([driver])
 
         if driver_laps.empty:
-            raise ValueError(f"No laps found for driver {driver}")
+            raise ValueError("No laps found for the requested driver")
 
         # Use results data to get the best time in this phase
         results = session.results
         driver_result = results[results['Abbreviation'] == driver]
 
         if driver_result.empty:
-            raise ValueError(f"Driver {driver} not found in results")
+            raise ValueError("Requested driver is not present in session results")
 
         # Get the time for this phase
         if phase not in driver_result.columns:
-            raise ValueError(f"Phase {phase} not available in session results")
+            raise ValueError("Requested qualifying phase is not available")
 
         phase_time = driver_result[phase].values[0]
 
         if pd.isna(phase_time):
-            raise ValueError(f"Driver {driver} did not participate in {phase}")
+            raise ValueError("Requested driver did not participate in qualifying")
 
-        logger.info(f"Target {phase} time for {driver}: {phase_time}")
+        logger.info("Qualifying target time loaded")
 
         # Find the lap that matches this time
         # Allow small tolerance for time matching (10ms)
@@ -598,22 +587,18 @@ def get_fastest_lap_in_q_phase(driver: str, phase: str, session):
         if matching_laps.empty:
             # Fallback: just get the fastest lap from all laps
             # This might not be perfect but better than failing
-            logger.warning(
-                f"Could not find exact lap matching {phase} time {phase_time}, using fastest overall")
+            logger.warning("Exact qualifying lap not found; using the fastest lap")
             fastest_lap = driver_laps.pick_fastest()
         else:
             fastest_lap = matching_laps.iloc[0]
 
-        logger.info(
-            f"Fastest lap for {driver} in {phase}: lap {fastest_lap['LapNumber']}, time {fastest_lap['LapTime']}")
+        logger.info("Fastest qualifying lap selected")
 
         return fastest_lap
 
-    except Exception as e:
-        logger.error(
-            f"Error getting fastest lap in {phase} for {driver}: {e}")
-        raise ValueError(
-            f"Could not get fastest lap for {driver} in {phase}: {str(e)}")
+    except Exception as exc:
+        logger.error("Qualifying lap lookup failed (%s)", type(exc).__name__)
+        raise ValueError("Could not get the requested qualifying lap") from None
 
 
 def extract_telemetry_from_lap(lap, driver: str) -> Dict:
@@ -639,8 +624,7 @@ def extract_telemetry_from_lap(lap, driver: str) -> Dict:
 
         # Extract and clean GPS data
         if 'X' not in telemetry.columns or 'Y' not in telemetry.columns:
-            raise ValueError(
-                f"GPS data not available for {driver} lap {lap['LapNumber']}")
+            raise ValueError("GPS data is not available for the requested lap")
 
         # Filter out NaN values
         mask = (~np.isnan(telemetry['X']) &
@@ -656,8 +640,7 @@ def extract_telemetry_from_lap(lap, driver: str) -> Dict:
         ) * 100 if 'Brake' in telemetry.columns else np.zeros_like(speed)
 
         if len(x_orig) == 0:
-            raise ValueError(
-                f"No valid GPS data for {driver} lap {lap['LapNumber']}")
+            raise ValueError("No valid GPS data for the requested lap")
 
         logger.info(f"Valid telemetry points: {len(x_orig)}")
 
@@ -684,6 +667,6 @@ def extract_telemetry_from_lap(lap, driver: str) -> Dict:
             'brake': brake.tolist(),
         }
 
-    except Exception as e:
-        logger.error(f"Error extracting telemetry from lap: {e}")
-        raise ValueError(f"Failed to extract telemetry: {str(e)}")
+    except Exception as exc:
+        logger.error("Telemetry extraction failed (%s)", type(exc).__name__)
+        raise ValueError("Failed to extract telemetry") from None
