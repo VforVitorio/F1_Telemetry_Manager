@@ -6,13 +6,13 @@ using the FastF1 API. It handles GPS coordinate processing, circuit rotation,
 microsector calculation, and driver comparison.
 """
 
+import logging
+import warnings
+from typing import Dict, List, Optional, Tuple
+
+import fastf1
 import numpy as np
 import pandas as pd
-import fastf1
-from typing import Dict, List, Tuple, Optional
-import logging
-import os
-import warnings
 
 from backend.core.driver_colors import get_driver_color
 from backend.core.paths import get_data_root
@@ -179,19 +179,10 @@ def get_circuit_domination_data(
             logger.info("Processed telemetry points: %d", len(x_m))
 
         except Exception as exc:
-            safe_driver = (
-                driver
-                if isinstance(driver, str)
-                and driver.isascii()
-                and driver.isalnum()
-                and len(driver) <= 3
-                else "unknown"
-            )
-            logger.error(
-                "Telemetry processing failed for driver %s (%s)",
-                safe_driver,
-                type(exc).__name__,
-            )
+            if isinstance(exc, (KeyError, ValueError)):
+                logger.error("Telemetry processing failed (invalid telemetry data)")
+            else:
+                logger.error("Telemetry processing failed (unexpected error)")
             continue
 
     if not driver_telemetry:

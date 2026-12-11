@@ -2,11 +2,10 @@ import logging
 
 import pandas as pd
 import pytest
-from fastf1.core import Laps
 from backend.services import telemetry_service as race_telemetry_service
-from backend.services.telemetry import fastf1_client
-from backend.services.telemetry import telemetry_service
+from backend.services.telemetry import fastf1_client, telemetry_service
 from backend.services.telemetry_service import _get_lap_data, get_circuit_domination_data
+from fastf1.core import Laps
 
 
 @pytest.mark.parametrize(
@@ -84,15 +83,22 @@ def test_empty_fastf1_lap_lookup_does_not_log_requested_driver_names(monkeypatch
     assert marker not in caplog.text
 
 
-def test_circuit_processing_logs_safe_driver_and_exception(monkeypatch, caplog):
-    marker = "private-processing-exception"
+@pytest.mark.parametrize(
+    ("exception_type", "category"),
+    [(ValueError, "invalid telemetry data"), (RuntimeError, "unexpected error")],
+)
+def test_circuit_processing_logs_fixed_failure_category(
+    monkeypatch, caplog, exception_type, category
+):
+    driver_marker = "FORGED_DRIVER"
+    exception_marker = "FORGED_EXCEPTION"
 
     class LapCollection:
         empty = False
 
         @staticmethod
         def pick_fastest():
-            raise RuntimeError(marker)
+            raise exception_type(f"lap selection failed\n{exception_marker}")
 
     class Laps:
         @staticmethod
@@ -110,13 +116,13 @@ def test_circuit_processing_logs_safe_driver_and_exception(monkeypatch, caplog):
             return CircuitInfo()
 
     monkeypatch.setattr(race_telemetry_service, "get_loaded_session", lambda *_args: Session())
-    with caplog.at_level(logging.ERROR, logger="backend.services.telemetry_service"):
+    with caplog.at_level(logging.ERROR, logger=race_telemetry_service.__name__):
         with pytest.raises(ValueError, match="No valid telemetry data"):
-            get_circuit_domination_data(2025, "Australia", "R", ["NOR\nFORGED_DRIVER"])
+            get_circuit_domination_data(2025, "Australia", "R", [f"NOR\n{driver_marker}", "PIA"])
 
-    assert "Telemetry processing failed for driver unknown (RuntimeError)" in caplog.text
-    assert "FORGED_DRIVER" not in caplog.text
-    assert marker not in caplog.text
+    assert driver_marker not in caplog.text
+    assert exception_marker not in caplog.text
+    assert caplog.messages == [f"Telemetry processing failed ({category})"] * 2
 
 
 def test_get_available_sessions_skips_only_unavailable_session_names(monkeypatch):
