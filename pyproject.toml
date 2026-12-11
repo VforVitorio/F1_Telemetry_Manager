@@ -50,7 +50,7 @@ dependencies = [
     "httpx>=0.27.0,<1.0.0",
 
     # MCP (Model Context Protocol) server.
-    "fastmcp==3.4.10",
+    "fastmcp==4.2.7",
     # 1.30.0 adds idle expiry and session bounds for stateful Streamable HTTP.
     "mcp>=1.30.0,<2.0.0",
 ]
@@ -75,7 +75,7 @@ ci = [
     "requests>=2.33.0",
     "pydantic>=2.7.4,<3.0.0",
     "fastapi>=0.115.0,<0.137.0",
-    "fastmcp==3.4.10",
+    "fastmcp==4.2.7",
     "mcp>=1.30.0,<2.0.0",
     "httpx>=0.27.0,<1.0.0",
     "httpx2>=2.13.0,<3.0.0",
