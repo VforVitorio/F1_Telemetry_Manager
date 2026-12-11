@@ -125,8 +125,8 @@ def test_circuit_processing_logs_fixed_failure_category(
     assert caplog.messages == [f"Telemetry processing failed ({category})"] * 2
 
 
-def test_circuit_processing_uses_first_successful_driver_as_reference(monkeypatch):
-    point_count = 30
+@pytest.mark.parametrize("point_count", [24, 30])
+def test_circuit_processing_uses_first_successful_driver_as_reference(monkeypatch, point_count):
     telemetry = pd.DataFrame(
         {
             "X": range(point_count),

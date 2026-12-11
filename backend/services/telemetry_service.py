@@ -283,7 +283,7 @@ def _calculate_microsector_dominance(
         List of hex color strings for each segment (length: num_points - 1)
     """
 
-    points_per_sector = num_points // num_microsectors
+    points_per_sector = max(num_points // num_microsectors, 1)
     logger.info(
         f"Calculating dominance: {num_microsectors} microsectors, {points_per_sector} points per sector")
 
