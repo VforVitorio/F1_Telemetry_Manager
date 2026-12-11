@@ -2,7 +2,121 @@ import logging
 
 import pandas as pd
 import pytest
+from fastf1.core import Laps
+from backend.services import telemetry_service as race_telemetry_service
+from backend.services.telemetry import fastf1_client
 from backend.services.telemetry import telemetry_service
+from backend.services.telemetry_service import _get_lap_data, get_circuit_domination_data
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"Driver": "NOR", "IsPersonalBest": False, "LapTime": pd.Timedelta(seconds=90)},
+        {"Driver": "NOR", "IsPersonalBest": True, "LapTime": pd.NaT},
+    ],
+)
+def test_get_lap_data_reports_fastf1_empty_fastest_laps(record):
+    laps = Laps(pd.DataFrame([record]))
+    with pytest.warns(FutureWarning):
+        with pytest.raises(ValueError, match="No valid fastest lap available"):
+            _get_lap_data(laps, "NOR", None, use_fastest_lap=True)
+
+    valid_laps = Laps(
+        pd.DataFrame(
+            [
+                {
+                    "Driver": "NOR",
+                    "IsPersonalBest": True,
+                    "LapTime": pd.Timedelta(seconds=90),
+                }
+            ]
+        )
+    )
+    fastest_lap = _get_lap_data(valid_laps, "NOR", None, use_fastest_lap=True)
+    assert fastest_lap["Driver"] == "NOR"
+    assert fastest_lap["LapTime"] == pd.Timedelta(seconds=90)
+
+
+def test_get_lap_data_propagates_unexpected_fastest_lap_errors():
+
+    class BrokenLaps:
+        @staticmethod
+        def pick_fastest():
+            raise RuntimeError("selection bug")
+
+    with pytest.raises(RuntimeError, match="selection bug"):
+        _get_lap_data(BrokenLaps(), "NOR", None, use_fastest_lap=True)
+
+
+def test_get_lap_telemetry_logs_only_safe_exception_type(monkeypatch, caplog):
+    marker = "private-telemetry-exception"
+
+    class BrokenSessionData:
+        def __init__(self, **_kwargs):
+            raise RuntimeError(marker)
+
+    monkeypatch.setattr(telemetry_service, "SessionData", BrokenSessionData)
+    with caplog.at_level(logging.ERROR, logger=telemetry_service.__name__):
+        assert telemetry_service.get_lap_telemetry(2025, "Australia", "R", "NOR", 8) == {}
+
+    assert "Telemetry request failed (RuntimeError)" in caplog.text
+    assert marker not in caplog.text
+
+
+def test_empty_fastf1_lap_lookup_does_not_log_requested_driver_names(monkeypatch, caplog):
+    marker = "FORGED_DRIVER"
+
+    class EmptyLaps:
+        @staticmethod
+        def pick_drivers(_drivers):
+            return pd.DataFrame()
+
+    class Session:
+        laps = EmptyLaps()
+
+    monkeypatch.setattr(fastf1_client, "get_loaded_session", lambda *_args: Session())
+    session = fastf1_client.SessionData(2025, "Australia", "R", drivers=[f"NOR\n{marker}"])
+    with caplog.at_level(logging.INFO, logger=fastf1_client.__name__):
+        assert session.get_driver_lap_times().empty
+
+    assert "No laps found for 1 requested drivers" in caplog.text
+    assert marker not in caplog.text
+
+
+def test_circuit_processing_logs_safe_driver_and_exception(monkeypatch, caplog):
+    marker = "private-processing-exception"
+
+    class LapCollection:
+        empty = False
+
+        @staticmethod
+        def pick_fastest():
+            raise RuntimeError(marker)
+
+    class Laps:
+        @staticmethod
+        def pick_drivers(_drivers):
+            return LapCollection()
+
+    class CircuitInfo:
+        rotation = 0
+
+    class Session:
+        laps = Laps()
+
+        @staticmethod
+        def get_circuit_info():
+            return CircuitInfo()
+
+    monkeypatch.setattr(race_telemetry_service, "get_loaded_session", lambda *_args: Session())
+    with caplog.at_level(logging.ERROR, logger="backend.services.telemetry_service"):
+        with pytest.raises(ValueError, match="No valid telemetry data"):
+            get_circuit_domination_data(2025, "Australia", "R", ["NOR\nFORGED_DRIVER"])
+
+    assert "Telemetry processing failed for driver unknown (RuntimeError)" in caplog.text
+    assert "FORGED_DRIVER" not in caplog.text
+    assert marker not in caplog.text
 
 
 def test_get_available_sessions_skips_only_unavailable_session_names(monkeypatch):
@@ -28,20 +142,23 @@ def test_get_available_sessions_propagates_process_interrupts(monkeypatch):
         telemetry_service.get_available_sessions(2025, "Australia")
 
 
-def test_get_available_sessions_reports_schedule_errors(monkeypatch, capsys):
+def test_get_available_sessions_reports_safe_schedule_error(monkeypatch, capsys):
     def fail_to_get_event(year, gp):
-        raise RuntimeError("schedule unavailable")
+        raise RuntimeError("schedule unavailable\nFORGED_EXCEPTION")
 
     monkeypatch.setattr(telemetry_service.fastf1, "get_event", fail_to_get_event)
 
-    assert telemetry_service.get_available_sessions(2025, "Australia") == [
+    assert telemetry_service.get_available_sessions(2025, "Australia\nFORGED_REQUEST") == [
         "FP1",
         "FP2",
         "FP3",
         "Q",
         "R",
     ]
-    assert "Error getting sessions for 2025 Australia: schedule unavailable" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "Session lookup failed (RuntimeError)" in output
+    assert "FORGED_EXCEPTION" not in output
+    assert "FORGED_REQUEST" not in output
 
 
 def test_get_lap_times_skips_and_logs_invalid_lap_time(monkeypatch, caplog):
@@ -62,8 +179,8 @@ def test_get_lap_times_skips_and_logs_invalid_lap_time(monkeypatch, caplog):
                 "LapTime": "not a timedelta",
                 "PitOutTime": pd.NaT,
                 "PitInTime": pd.NaT,
-                "Driver": "PIA",
-                "LapNumber": 8,
+                "Driver": "PIA\nFORGED_DRIVER",
+                "LapNumber": "8\nFORGED_LAP",
                 "Compound": "MEDIUM",
                 "IsPersonalBest": False,
             },
@@ -92,3 +209,5 @@ def test_get_lap_times_skips_and_logs_invalid_lap_time(monkeypatch, caplog):
         }
     ]
     assert "unsupported LapTime type str" in caplog.text
+    assert "FORGED_DRIVER" not in caplog.text
+    assert "FORGED_LAP" not in caplog.text

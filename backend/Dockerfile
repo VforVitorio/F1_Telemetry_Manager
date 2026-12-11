@@ -23,8 +23,8 @@ COPY backend/ ./backend/
 
 EXPOSE 8000
 
-# Security A1 (#224): bind to loopback by default. Expose the container
-# explicitly with F1_HOST=0.0.0.0 - which also makes F1_API_KEY mandatory
-# (the startup guard in core/auth.py refuses to boot on a non-localhost bind
-# without a key). Shell form so ${F1_HOST}/${F1_PORT} expand at runtime.
+# Security A1 (#224): standalone runs bind to loopback by default. Compose
+# overrides the listener to 0.0.0.0 for its private network and sets
+# F1_PUBLISH_HOST to the host-published interface; a non-loopback publish
+# requires F1_API_KEY. Shell form expands ${F1_HOST}/${F1_PORT} at runtime.
 CMD uvicorn backend.main:app --host "${F1_HOST:-127.0.0.1}" --port "${F1_PORT:-8000}" --reload

@@ -5,12 +5,17 @@ services:
       dockerfile: backend/Dockerfile
     container_name: f1_backend
     ports:
-      - "8000:8000"
+      - "${F1_PUBLISH_HOST:-127.0.0.1}:8000:8000"
     env_file:
       - ../../.env
     environment:
       - F1_STRAT_DATA_ROOT=/app/data
       - LM_STUDIO_HOST=host.docker.internal
+      - F1_HOST=0.0.0.0
+      - F1_COMPOSE=true
+      - F1_PUBLISH_HOST=${F1_PUBLISH_HOST:-127.0.0.1}
+      - F1_API_KEY=${F1_API_KEY:-}
+      - F1_MCP_ENABLED=${F1_MCP_ENABLED:-false}
     volumes:
       - ./backend:/app/backend
       - ../../src:/app/src:ro
@@ -31,7 +36,9 @@ services:
       dockerfile: Dockerfile
     container_name: f1_webapp
     ports:
-      - "8501:80"
+      - "127.0.0.1:8501:80"
+    environment:
+      F1_API_KEY: ${F1_API_KEY:-}
     depends_on:
       - backend
     networks:

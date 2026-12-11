@@ -68,6 +68,11 @@ def _env_flag(name: str, *, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def compose_mode() -> bool:
+    """Whether the backend runs behind the explicit private Compose boundary."""
+    return _env_flag("F1_COMPOSE", default=False)
+
+
 def api_key() -> str | None:
     """The shared API secret, or None when unset (auth then passes — see auth.py).
 
@@ -78,18 +83,48 @@ def api_key() -> str | None:
 
 
 def bind_host() -> str:
-    """The host uvicorn binds to; the startup guard fails closed on non-loopback.
+    """The host a directly launched uvicorn process binds to.
 
     The Dockerfile passes ``--host $F1_HOST``, so this value mirrors the real
     bind in the container. Defaults to loopback so a bare ``uvicorn`` run without
     F1_HOST is treated as safe.
 
-    ponytail: this trusts F1_HOST to match the actual --host. A manual
-    ``uvicorn --host 0.0.0.0`` with F1_HOST unset would evade the guard — an
-    accepted ceiling for a single-user deploy; wire the real bound socket in if
-    a multi-host deploy ever needs it.
+    The startup guard trusts F1_HOST to match the actual --host. The API-key
+    middleware independently rejects keyless non-loopback peers in direct mode
+    if a manual Uvicorn argument overrides this setting.
     """
     return os.getenv("F1_HOST", "127.0.0.1")
+
+
+def exposure_host() -> str:
+    """Return the published Compose host or the direct Uvicorn bind.
+
+    Compose sets ``F1_COMPOSE`` because its private listener binds all container
+    interfaces. A direct process ignores stale ``F1_PUBLISH_HOST`` values loaded
+    from dotenv and checks its actual ``F1_HOST`` setting.
+    """
+    if compose_mode():
+        return os.getenv("F1_PUBLISH_HOST") or "127.0.0.1"
+    return bind_host()
+
+
+def backend_port() -> int:
+    """Return Uvicorn's effective port for internal OpenAPI tool requests."""
+    if compose_mode():
+        return 8000  # Both Compose files pin the container port and Nginx upstream.
+    return int(os.getenv("F1_PORT", "8000"))
+
+
+def backend_internal_host() -> str:
+    """Return a loopback address in the family used by the direct listener."""
+    if compose_mode():
+        return "127.0.0.1"
+    host = bind_host().strip() or "127.0.0.1"
+    if host == "0.0.0.0":
+        return "127.0.0.1"
+    if host == "::":
+        return "::1"
+    return host
 
 
 def mcp_enabled() -> bool:

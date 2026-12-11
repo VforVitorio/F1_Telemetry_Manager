@@ -23,6 +23,7 @@ if not os.getenv("F1_BOUNDARY_FULL"):
 
 from backend.api.v1.endpoints import circuit_domination, comparison, strategy
 from backend.core.gp_paths import InvalidGPError, resolve_race_dir, resolve_radio_slug
+from backend.services import telemetry_service
 from backend.services.simulation import simulator
 
 from tests.test_security_public_errors import MARKER
@@ -152,6 +153,40 @@ def test_link_escape_rejected_before_loader(linked, tmp_path, monkeypatch, mount
     assert response.status_code == 400
 
 
+def test_season_parquet_link_escape_is_rejected_before_read(tmp_path, monkeypatch):
+    from backend.utils import laps_cache
+
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "laps_featured_2099.parquet").touch()
+    processed = data_root / "processed"
+    if os.name == "nt":
+        completed = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(processed), str(outside)],
+            capture_output=True,
+            text=True,
+        )
+        assert completed.returncode == 0, completed.stderr
+    else:
+        processed.symlink_to(outside, target_is_directory=True)
+
+    monkeypatch.setenv("F1_STRAT_DATA_ROOT", str(data_root))
+    monkeypatch.setattr(
+        laps_cache.pd,
+        "read_parquet",
+        lambda *_args, **_kwargs: pytest.fail("Escaping Parquet target was opened"),
+    )
+    laps_cache._cache.pop(2099, None)
+    try:
+        assert laps_cache.get_laps_df(2099) is None
+    finally:
+        laps_cache._cache.pop(2099, None)
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "rmdir", str(processed)], check=True)
+
+
 @pytest.mark.parametrize(
     "endpoint,target",
     [
@@ -186,6 +221,63 @@ def test_telemetry_exceptions_sanitized(
     assert exception.__name__ in caplog.text
 
 
+def test_comparison_log_does_not_echo_request_values(mounted_client, monkeypatch, caplog):
+    marker = "Australia\nFORGED_COMPARISON_LOG"
+
+    def fail(*args, **kwargs):
+        raise ValueError("comparison failed")
+
+    monkeypatch.setattr(comparison, "fetch_lap_telemetry", fail)
+    with caplog.at_level(logging.INFO, logger=comparison.__name__):
+        response = mounted_client.get(
+            "/api/v1/comparison/compare",
+            params={
+                "year": 2025,
+                "gp": marker,
+                "session": "R",
+                "driver1": "VER\nFORGED_DRIVER_LOG",
+                "driver2": "NOR",
+            },
+        )
+
+    assert response.status_code == 404
+    assert "FORGED_COMPARISON_LOG" not in caplog.text
+    assert "FORGED_DRIVER_LOG" not in caplog.text
+
+
+def test_circuit_domination_log_does_not_echo_request_values(mounted_client, monkeypatch, caplog):
+    marker = "Australia\nFORGED_DOMINATION_LOG"
+
+    def fail(*args, **kwargs):
+        raise ValueError("domination failed")
+
+    monkeypatch.setattr(circuit_domination, "get_circuit_domination_data", fail)
+    with caplog.at_level(logging.INFO, logger=circuit_domination.__name__):
+        response = mounted_client.get(
+            "/api/v1/circuit-domination",
+            params={"year": 2025, "gp": marker, "session": "R", "drivers": "VER,NOR"},
+        )
+
+    assert response.status_code == 404
+    assert "FORGED_DOMINATION_LOG" not in caplog.text
+
+
+def test_circuit_service_log_does_not_echo_exception_or_request_values(monkeypatch, caplog):
+    marker = "private-path\nFORGED_SERVICE_LOG"
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(marker)
+
+    monkeypatch.setattr(telemetry_service, "get_loaded_session", fail)
+    with caplog.at_level(logging.INFO, logger=telemetry_service.__name__):
+        with pytest.raises(ValueError, match="Session not found or failed to load"):
+            telemetry_service.get_circuit_domination_data(2025, marker, "R", ["VER"])
+
+    assert "FastF1 session load failed (RuntimeError)" in caplog.text
+    assert "FORGED_SERVICE_LOG" not in caplog.text
+    assert "private-path" not in caplog.text
+
+
 @pytest.mark.parametrize(
     "path,status",
     [("message", 503), ("stream", 200), ("tool-message", 503), ("tool-message-stream", 200)],
@@ -210,7 +302,8 @@ def test_mounted_chat_provider_failure(
     assert expected in caplog.text
 
 
-def test_mounted_mcp_errors(mounted_client, monkeypatch, caplog):
+@pytest.mark.parametrize("mcp_path", ["/mcp/", "/mcp/mcp"])
+def test_mounted_mcp_errors(mcp_path, mounted_client, monkeypatch, caplog):
     caplog.set_level(logging.INFO, logger="backend.core.mcp_audit")
 
     def fail(*args, **kwargs):
@@ -219,8 +312,9 @@ def test_mounted_mcp_errors(mounted_client, monkeypatch, caplog):
     monkeypatch.setattr(strategy, "get_lap_state", fail)
     headers = {"Accept": "application/json, text/event-stream"}
     response = mounted_client.post(
-        "/mcp/mcp",
+        mcp_path,
         headers=headers,
+        follow_redirects=False,
         json={
             "jsonrpc": "2.0",
             "id": 1,
@@ -235,11 +329,15 @@ def test_mounted_mcp_errors(mounted_client, monkeypatch, caplog):
     assert response.status_code == 200, response.text
     headers["mcp-session-id"] = response.headers["mcp-session-id"]
     mounted_client.post(
-        "/mcp/mcp", headers=headers, json={"jsonrpc": "2.0", "method": "notifications/initialized"}
+        mcp_path,
+        headers=headers,
+        follow_redirects=False,
+        json={"jsonrpc": "2.0", "method": "notifications/initialized"},
     )
     response = mounted_client.post(
-        "/mcp/mcp",
+        mcp_path,
         headers=headers,
+        follow_redirects=False,
         json={
             "jsonrpc": "2.0",
             "id": 2,
@@ -447,3 +545,30 @@ def test_radio_available_gps_rejects_escaped_year_directory(mounted_client, tmp_
 
     assert response.status_code == 400
     assert "canada" not in response.text.casefold()
+
+
+def test_radio_available_gps_ignores_child_link_escape(mounted_client, tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    outside = tmp_path / "outside"
+    (outside / "hidden-gp").mkdir(parents=True)
+    year_dir = data / "processed" / "race_radios" / "2025"
+    year_dir.mkdir(parents=True)
+    monkeypatch.setenv("F1_STRAT_DATA_ROOT", str(data))
+    link = year_dir / "canada"
+    if os.name == "nt":
+        completed = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+            capture_output=True,
+            text=True,
+        )
+        assert completed.returncode == 0, completed.stderr
+    else:
+        link.symlink_to(outside, target_is_directory=True)
+
+    try:
+        response = mounted_client.get("/api/v1/strategy/radio-available-gps", params={"year": 2025})
+        assert response.status_code == 200
+        assert response.json() == {"gps": []}
+    finally:
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "rmdir", str(link)], check=True)

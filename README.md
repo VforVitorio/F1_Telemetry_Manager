@@ -24,7 +24,7 @@ submodule.
 
 | Surface | Entry point | What it does |
 | --- | --- | --- |
-| **FastAPI backend** | `uv run uvicorn backend.main:app --port 8000` | REST endpoints for telemetry, comparison, circuit domination, strategy and chat. Mounts a FastMCP server at `/mcp` exposing the strategy agents as tools. |
+| **FastAPI backend** | `uv run uvicorn backend.main:app --port 8000` | REST endpoints for telemetry, comparison, circuit domination, strategy and chat. Mounts a FastMCP server at `/mcp/` exposing the strategy agents as tools. |
 | **React web app** | `docker compose up` (service `webapp`) *or* `cd webapp && npm run dev` | Post-race SPA: telemetry dashboard, 60fps driver comparison, ML model lab, multi-agent strategy, race analysis, and a streaming AI chat that renders tool results (cards + ECharts) inline. Reports, sessions, image attach. |
 
 The chat pipeline runs in-process against the strategy agents through a tool-calling loop (OpenAI tool contract); the same tools are exposed externally over MCP, so Claude Desktop, Cursor or any MCP client can drive the agents directly.
@@ -37,13 +37,21 @@ From the F1 StratLab repo root (recommended):
 docker compose up
 ```
 
-`docker compose up` brings the backend up on `:8000` and the React web app on `:8501`. The legacy Streamlit and voice surfaces are not part of `main`; their last complete submodule tree is preserved in this repository's `legacy_version` branch.
+`docker compose up` publishes the backend on `127.0.0.1:8000` and the React web app on `127.0.0.1:8501` by default. The backend remains reachable by the web container over the private Compose network. Set `F1_PUBLISH_HOST=0.0.0.0` and configure `F1_API_KEY` only when direct network access to the API is required. The web app stays on loopback. The legacy Streamlit and voice surfaces are not part of `main`; their last complete submodule tree is preserved in this repository's `legacy_version` branch.
 
 The submodule Compose file is intended to run from a parent F1 StratLab
 checkout. It mounts `../../src` and `../../data` from that checkout and reads
-`../../.env` for the LLM provider. Use the parent `docker-compose.yml` as the
-canonical command; the submodule file is useful when selecting only these two
-services.
+`../../.env` for the LLM provider. From `src/telemetry`, run
+`docker compose --env-file ../../.env up` so Compose can read the publish host
+and API key without passing the full environment file into the web container.
+Both Compose files publish the API and web application on loopback by default.
+Set `F1_PUBLISH_HOST=0.0.0.0` and configure `F1_API_KEY` only when direct
+network access to the API is required. The web application remains local-only.
+The parent `docker-compose.yml` remains the canonical command.
+
+The external MCP endpoint is `http://localhost:8000/mcp/` when enabled. The
+slashless `/mcp` path redirects to it. The old `/mcp/mcp` path remains available
+for clients that already use it.
 
 Manual install for development:
 
@@ -65,7 +73,7 @@ All endpoints sit under `/api/v1`. The full reference lives at [`docs/pages/back
 - **`/strategy`**, pace, tire degradation, situation, pit timing, radio NLP, FIA RAG and the orchestrated `recommend` endpoint that ties them together. Also drives the simulator (`/strategy/simulate`).
 - **Season-scoped regulation chat**, where `query_regulations` and `POST /api/v1/strategy/rag` accept an optional `year`. Omitting it keeps the historical unscoped lookup; supplying it selects the matching FIA rulebook.
 - **`/chat`**, message, stream, tool-message and tool-message-stream. The tool-message endpoints implement the OpenAI tool-calling loop against the strategy MCP tools; `/stream` is the plain chat passthrough.
-- **`/mcp`**: FastMCP Streamable-HTTP transport. External MCP clients connect here to call the strategy tools directly.
+- **`/mcp/`**: FastMCP Streamable-HTTP transport. External MCP clients connect here to call the strategy tools directly.
 
 > The voice chat surface (STT → LLM → TTS) was retired in v2. It remains available in this repository's `legacy_version` branch. The current `main` surface is text chat plus the team-radio transcript pipeline; radio audio is not interactive voice chat.
 

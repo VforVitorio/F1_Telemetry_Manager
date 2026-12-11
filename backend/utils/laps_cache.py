@@ -10,6 +10,7 @@ from typing import Dict, Optional
 
 import pandas as pd
 
+from backend.core.gp_paths import InvalidGPError, contained_data_path
 from backend.core.paths import get_data_root
 
 logger = logging.getLogger(__name__)
@@ -28,16 +29,20 @@ def get_laps_df(year: int = 2025) -> Optional[pd.DataFrame]:
     """Load the featured parquet for *year*, augmented from raw, and cache it."""
     if year in _cache:
         return _cache[year]
-    path = get_data_root() / "processed" / f"laps_featured_{year}.parquet"
+    try:
+        path = contained_data_path("processed", f"laps_featured_{year}.parquet")
+    except InvalidGPError:
+        logger.warning("Season Parquet path was rejected")
+        return None
     if not path.exists():
-        logger.warning("Featured parquet not found: %s", path)
+        logger.warning("Featured season Parquet is not available")
         return None
     # The backend's data root honours $F1_STRAT_DATA_ROOT and its own .git walk, so
     # pass it in rather than letting the parent resolve one that misses the submodule
     # gitlink (#27).
     df = augment_featured_laps(pd.read_parquet(path), year, data_root=get_data_root())
     _cache[year] = df
-    logger.info("Loaded laps_df %d: %d rows", year, len(df))
+    logger.info("Loaded featured season Parquet")
     return df
 
 

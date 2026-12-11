@@ -8,10 +8,9 @@ cannot guard an ``app.mount()`` sub-app; middleware runs before mount dispatch,
 so it can.
 
 Safe-by-default:
-- When ``F1_API_KEY`` is unset the middleware passes every request, so local dev
-  is unchanged. The only dangerous combination — a non-loopback bind with no key
-  — is refused at startup by :func:`enforce_startup_security`, so "no key" only
-  ever means "localhost-only", never "open to the network".
+- When ``F1_API_KEY`` is unset, direct mode accepts protected requests only from
+  loopback peers. Compose trusts its private service network and separately
+  requires loopback host publication unless a key is configured.
 - ``OPTIONS`` (CORS preflight) and the unauthenticated paths ``/`` and
   ``/health`` always pass.
 
@@ -23,16 +22,17 @@ leaves streaming untouched.
 --- WHERE TO CHANGE IF THE AUTH CONTRACT CHANGES ---
 - Header name: ``_API_KEY_HEADER`` below.
 - Open (keyless) paths: ``OPEN_PATHS`` below.
-- The env vars (``F1_API_KEY``, ``F1_HOST``) are read via ``core.config``.
+- The env vars (``F1_API_KEY``, ``F1_HOST``, ``F1_PUBLISH_HOST``) are read via ``core.config``.
 - Registration order lives in ``main.py`` (added after CORS so auth is outermost).
 """
 
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import logging
 
-from backend.core.config import api_key, bind_host
+from backend.core.config import api_key, compose_mode, exposure_host
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +43,6 @@ _API_KEY_HEADER = b"x-api-key"
 # hitting ``/``). Everything else is gated once a key is configured.
 OPEN_PATHS = frozenset({"/", "/health"})
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-
 
 def _is_loopback(host: str) -> bool:
     """True when *host* binds only the loopback interface.
@@ -53,29 +51,50 @@ def _is_loopback(host: str) -> bool:
     NOT loopback — those are exactly the binds that must carry a key.
     """
     normalized = (host or "").strip().lower()
-    return normalized in _LOOPBACK_HOSTS or normalized.startswith("127.")
+    if normalized.startswith("[") and normalized.endswith("]"):
+        normalized = normalized[1:-1]
+    if normalized == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
+
+
+def _client_is_loopback(scope) -> bool:
+    """Return true only when ASGI identifies the peer as a loopback IP."""
+    client = scope.get("client")
+    if not isinstance(client, (tuple, list)) or len(client) < 2:
+        return False
+    host = client[0]
+    if not isinstance(host, str) or not host:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def enforce_startup_security() -> None:
-    """Fail closed when bound to a non-loopback host without an API key.
+    """Fail closed when published on a non-loopback host without an API key.
 
-    That pairing is the only one that silently exposes the whole surface to the
-    network, so we refuse to boot rather than come up open. Localhost with no key
-    stays allowed (local dev); any key with any bind is allowed.
+    Compose's listener may bind all interfaces inside its private network, but its
+    host-published address must be loopback unless a key is configured. Direct
+    Uvicorn runs use ``F1_HOST``; the middleware also checks direct request peers.
 
     Raises:
-        RuntimeError: on a non-loopback bind with ``F1_API_KEY`` unset.
+        RuntimeError: on a non-loopback publish with ``F1_API_KEY`` unset.
     """
     if api_key():
         return
-    host = bind_host()
+    host = exposure_host()
     if not _is_loopback(host):
         raise RuntimeError(
-            f"Refusing to start: bound to non-loopback host {host!r} without "
-            f"F1_API_KEY set. Set F1_API_KEY, or bind F1_HOST to 127.0.0.1."
+            f"Refusing to start: published on non-loopback host {host!r} without "
+            "F1_API_KEY set. Set F1_API_KEY or restrict F1_PUBLISH_HOST/F1_HOST to loopback."
         )
     logger.warning(
-        "F1_API_KEY is not set — the API is UNAUTHENTICATED (localhost-only bind %r).",
+        "F1_API_KEY is not set; API authentication is disabled for loopback publication (%r).",
         host,
     )
 
@@ -104,9 +123,10 @@ class ApiKeyMiddleware:
             return True
         expected = api_key()
         if not expected:
-            # Safe-by-default: no key configured → local dev. The startup guard
-            # already refused the only unsafe bind for this state.
-            return True
+            # Compose is a private service network with a separately checked host
+            # publish. Direct runs allow keyless protected routes only to loopback
+            # peers, even if an explicit uvicorn --host bypasses the startup guard.
+            return compose_mode() or _client_is_loopback(scope)
         provided = self._header(scope, _API_KEY_HEADER)
         if provided is None:
             return False
@@ -131,12 +151,14 @@ class ApiKeyMiddleware:
             await send({"type": "websocket.close", "code": 1008})
             return
         body = b'{"detail":"Missing or invalid API key."}'
-        await send({
-            "type": "http.response.start",
-            "status": 401,
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"content-length", str(len(body)).encode("ascii")),
-            ],
-        })
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 401,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                ],
+            }
+        )
         await send({"type": "http.response.body", "body": body})

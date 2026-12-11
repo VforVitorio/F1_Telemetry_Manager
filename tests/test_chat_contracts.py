@@ -12,10 +12,13 @@ and ``/tool-message`` map a provider failure to 503 (pinned below).
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 
 import pytest
 from backend.services.chatbot import chat_engine
+from backend.core.public_errors import TOOL_ERROR
 
 CHAT = "/api/v1/chat"
 
@@ -23,6 +26,24 @@ CHAT = "/api/v1/chat"
 async def _no_tools():
     """Isolate the chat flow from FastMCP — no tool is ever offered."""
     return []
+
+
+def test_safe_call_tool_logs_failure_type_without_exception_text(monkeypatch, caplog):
+    marker = "private-dispatch-exception"
+
+    async def fail(*_args, **_kwargs):
+        raise RuntimeError(marker)
+
+    monkeypatch.setattr(chat_engine, "call_mcp_tool", fail)
+    with caplog.at_level(logging.WARNING, logger=chat_engine.__name__):
+        result, error = asyncio.run(
+            chat_engine._safe_call_tool("get_race_data", {}, request_id="request-canary")
+        )
+
+    assert result is None
+    assert error == TOOL_ERROR
+    assert "MCP chat tool dispatch failed (RuntimeError)" in caplog.text
+    assert marker not in caplog.text
 
 
 # ---------------------------------------------------------------------------

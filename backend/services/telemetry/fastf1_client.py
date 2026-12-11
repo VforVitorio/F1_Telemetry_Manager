@@ -1,7 +1,10 @@
+import logging
 import pandas as pd
 from typing import List, Optional
 
 from backend.services.telemetry.session_cache import get_loaded_session
+
+logger = logging.getLogger(__name__)
 
 
 class SessionData:
@@ -40,7 +43,7 @@ class SessionData:
         driver_laps = self.session_data.laps.pick_drivers(target_drivers)
 
         if driver_laps.empty:
-            print(f"No laps found for drivers {target_drivers}")
+            logger.info("No laps found for %d requested drivers", len(target_drivers))
             return pd.DataFrame()
 
         return driver_laps

@@ -526,7 +526,8 @@ async def _safe_call_tool(
         if isinstance(data, dict) and (data.get("error") or data.get("detail")):
             return None, TOOL_ERROR
         return data, None
-    except Exception:
+    except Exception as exc:
+        logger.warning("MCP chat tool dispatch failed (%s)", type(exc).__name__)
         return None, TOOL_ERROR
 
 
