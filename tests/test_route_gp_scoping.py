@@ -22,6 +22,9 @@ pd = pytest.importorskip("pandas")
 pytest.importorskip(
     "src.f1_strat_manager.laps_augment", reason="needs the parent F1-StratLab checkout"
 )
+pytest.importorskip(
+    "src.strategy.inference.scoping", reason="needs the parent F1-StratLab checkout"
+)
 
 from backend.core.paths import get_data_root  # noqa: E402
 from backend.utils.laps_cache import get_laps_df, scope_to_race  # noqa: E402
