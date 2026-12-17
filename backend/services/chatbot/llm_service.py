@@ -57,8 +57,16 @@ COMPLETIONS_URL, MODELS_URL = provider_api_urls(LLM_PROVIDER)
 # model, a dead socket) errors instead of freezing the server forever
 # (Security S-5 / LLM-cost L-1). LM Studio gets a more generous default because
 # a large local model on modest hardware is legitimately slow; both are
-# overridable via F1_LLM_TIMEOUT (seconds).
-DEFAULT_TIMEOUT = float(os.getenv("F1_LLM_TIMEOUT", "60" if _is_openai else "120"))
+# overridable via F1_LLM_TIMEOUT (seconds). Keep it in the range supported by
+# platform sockets.
+MAX_TIMEOUT = 86_400
+try:
+    DEFAULT_TIMEOUT = float(os.getenv("F1_LLM_TIMEOUT", "60" if _is_openai else "120"))
+except ValueError as exc:
+    raise ValueError("F1_LLM_TIMEOUT must be greater than 0 and at most 86400 seconds") from exc
+
+if not math.isfinite(DEFAULT_TIMEOUT) or not 0 < DEFAULT_TIMEOUT <= MAX_TIMEOUT:
+    raise ValueError("F1_LLM_TIMEOUT must be greater than 0 and at most 86400 seconds")
 
 
 def _log_provider_failure(operation: str, error: BaseException) -> None:
