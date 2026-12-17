@@ -17,16 +17,20 @@ import pytest
 # there is no ``src`` there and collection ERRORED, turning the test job red on every
 # pull request regardless of its contents. Skipping is the honest outcome: the code
 # under test genuinely needs the parent, and it is exercised there.
-pytest.importorskip("src", reason="needs the parent F1-StratLab checkout")
+pytest.importorskip(
+    "src.f1_strat_manager.laps_augment", reason="needs the parent F1-StratLab checkout"
+)
 
 # The lite CI installs neither numpy nor pandas, yet the endpoint below imports
 # both at module load time. Skip gracefully there rather than erroring during
 # collection, matching how the other dep-heavy suites behave.
 pytest.importorskip("numpy")
-pytest.importorskip("pandas")
+pd = pytest.importorskip("pandas")
 
+from backend.api.v1.endpoints import telemetry  # noqa: E402
 from backend.api.v1.endpoints.strategy import get_lap_state  # noqa: E402
 from backend.api.v1.endpoints.telemetry import get_race_data  # noqa: E402
+from backend.utils import laps_cache  # noqa: E402
 from backend.utils.laps_cache import get_laps_df  # noqa: E402
 
 YEAR = 2025
@@ -78,17 +82,31 @@ def test_a_single_driver_request_still_has_real_gaps():
     )
 
 
-def test_the_cached_race_frame_is_not_mutated_between_requests():
-    """The frame is shared, so a caller that adds a column must copy first.
+def test_the_cached_race_frame_is_not_mutated_between_requests(monkeypatch):
+    """TyreAge belongs in the response, and must stay out of the shared frame."""
+    gp = "Austin"
+    frame = pd.DataFrame(
+        {
+            "GP_Name": [gp, gp],
+            "Driver": ["VER", "LEC"],
+            "LapNumber": [1, 1],
+            "Position": [1, 2],
+            "LapTime_s": [95.0, 96.0],
+            "TyreLife": [2, 3],
+        }
+    )
+    monkeypatch.setitem(laps_cache._cache, YEAR, frame)
+    # Use the real cache logic while isolating the synthetic race from other tests.
+    race_cache = {}
+    monkeypatch.setattr(telemetry, "_RACE_GAPS_CACHE", race_cache)
+    before = telemetry._race_frame_with_gaps(YEAR, gp, frame).copy(deep=True)
 
-    ``get_race_data`` appends a TyreAge alias and drops to a column subset. Doing
-    that in place would corrupt the cached frame for every later request, and the
-    symptom would be a second call returning fewer columns than the first.
-    """
-    gp = _gp_with_gaps()
     first = get_race_data(year=YEAR, gp=gp, driver=None)
     second = get_race_data(year=YEAR, gp=gp, driver=None)
+
     assert first == second
+    assert {row["Driver"]: row["TyreAge"] for row in first["race_data"]} == {"VER": 2, "LEC": 3}
+    pd.testing.assert_frame_equal(race_cache[(YEAR, gp)], before)
 
 
 # ---------------------------------------------------------------------------
@@ -96,28 +114,38 @@ def test_the_cached_race_frame_is_not_mutated_between_requests():
 # ---------------------------------------------------------------------------
 
 
-def test_lap_state_says_whether_each_rival_is_in_the_pit_lane():
-    """Absence of this key is an assertion, not a silence.
+@pytest.mark.parametrize("raw_fallback", [True, False], ids=["raw-pit-lap", "featured"])
+def test_lap_state_says_whether_each_rival_is_in_the_pit_lane(raw_fallback, tmp_path, monkeypatch):
+    """Raw laps distinguish pitting from staying out. Featured laps lack that field."""
+    gp = "Austin"
+    frame = pd.DataFrame(
+        {
+            "Driver": ["VER", "LEC", "NOR"],
+            "LapNumber": [3, 3, 3],
+            "Position": [1, 2, 3],
+            "LapTime_s": [95.0, 115.0, 96.0],
+            "Time_s": [285.0, 305.0, 288.0],
+            "GP_Name": [gp] * 3,
+        }
+    )
+    monkeypatch.setenv("F1_STRAT_DATA_ROOT", str(tmp_path))
+    monkeypatch.setitem(laps_cache._cache, YEAR, frame.iloc[:0] if raw_fallback else frame)
+    if raw_fallback:
+        race_dir = tmp_path / "raw" / str(YEAR) / gp
+        race_dir.mkdir(parents=True)
+        raw = frame.assign(
+            LapTime=pd.to_timedelta(frame["LapTime_s"], unit="s"),
+            Time=pd.to_timedelta(frame["Time_s"], unit="s"),
+            Sector1Time=pd.Timedelta(seconds=30),
+            Sector2Time=pd.Timedelta(seconds=35),
+            Sector3Time=pd.Timedelta(seconds=30),
+            PitInTime=pd.to_timedelta([None, 305, None], unit="s"),
+        ).drop(columns=["LapTime_s", "Time_s", "GP_Name"])
+        raw.to_parquet(race_dir / "laps.parquet")
 
-    The projection reads ``is_pitting`` with a ``False`` default, so a producer
-    that omits it is not saying "unknown", it is saying "nobody is stopping".
-    OVERCUT keys off exactly that flag, so leaving it out made the candidate
-    permanently ineligible through this endpoint while every other surface could
-    reach it.
+    state = get_lap_state(gp=gp, driver="VER", lap=3, year=YEAR)
 
-    ``None`` is the honest answer where the frame cannot support one: the
-    featured parquet drops ``PitInTime``. It also drops the pit laps themselves,
-    which is why a rival who genuinely IS in the pit lane arrives through the raw
-    fallback, where the column survives.
-    """
-    gp = _gp_with_gaps()
-    frame = get_laps_df(YEAR)
-    row = frame[frame["GP_Name"] == gp].iloc[0]
-    driver, lap = str(row["Driver"]), int(row["LapNumber"])
-
-    state = get_lap_state(gp=gp, driver=driver, lap=lap, year=YEAR)
-    rivals = state["rivals"]
-    assert rivals, f"no rivals returned for {driver} at {gp} lap {lap}"
-    for rival in rivals:
-        assert "is_pitting" in rival, f"{rival['driver']} carries no pit-lane state"
-        assert rival["is_pitting"] in (True, False, None)
+    rivals = {rival["driver"]: rival["is_pitting"] for rival in state["rivals"]}
+    assert rivals.keys() == {"LEC", "NOR"}
+    assert rivals["LEC"] is (True if raw_fallback else None)
+    assert rivals["NOR"] is (False if raw_fallback else None)

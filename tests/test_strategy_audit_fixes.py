@@ -39,6 +39,7 @@ from backend.mcp_tools import (  # noqa: E402
     _normalize_lap,
     _normalize_year,
 )
+from backend.utils import laps_cache  # noqa: E402
 from backend.utils.laps_cache import get_laps_df  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -233,30 +234,40 @@ def test_build_lap_state_from_row_nan_tyre_life_stays_none():
 # ---------------------------------------------------------------------------
 
 
-def test_get_lap_state_carries_the_mandatory_stop_flags_for_us_and_every_rival():
-    """The terminal liability is silently disabled without these two keys.
+@pytest.mark.parametrize(
+    "driver, stops, compounds",
+    [("VER", 0, ["SOFT"]), ("LEC", 1, ["SOFT", "HARD"]), ("NOR", 2, ["MEDIUM"])],
+)
+def test_get_lap_state_carries_the_mandatory_stop_flags_for_us_and_every_rival(
+    driver, stops, compounds, monkeypatch, tmp_path
+):
+    """A missing stint leaves the obligation unknown unless two compounds are visible."""
+    frame = pd.DataFrame(
+        [
+            ("VER", 3, 1, 1, "SOFT"),
+            ("LEC", 1, 2, 1, "SOFT"),
+            ("LEC", 3, 2, 2, "HARD"),
+            ("NOR", 3, 3, 3, "MEDIUM"),
+        ],
+        columns=["Driver", "LapNumber", "Position", "Stint", "Compound"],
+    ).assign(GP_Name="Austin", LapTime_s=95.0, Time_s=285.0)
+    monkeypatch.setenv("F1_STRAT_DATA_ROOT", str(tmp_path))
+    monkeypatch.setitem(laps_cache._cache, 2025, frame)
 
-    ``race_context_from_lap_state`` reads ``stint_flags.mandatory_stop_pending``
-    and ``rival_stop_pending`` straight off the lap_state, and an unknown
-    obligation switches the liability term off by design. So a producer that
-    omits them does not fail loudly: it quietly returns a projection with the
-    deferred cost of our own stop priced at zero. The replay engine emits both;
-    this asserts the HTTP path does not diverge from it.
-    """
-    row, _gp_df = _first_row_with_prev_lap_time()
-    gp, driver, lap = str(row["GP_Name"]), str(row["Driver"]), int(row["LapNumber"])
+    state = get_lap_state(gp="Austin", driver=driver, lap=3, year=2025)
 
-    state = get_lap_state(gp=gp, driver=driver, lap=lap, year=2025)
-
+    expected = {"VER": True, "LEC": False, "NOR": None}
     flags = state["stint_flags"]
     assert set(flags) == {"stops_made", "compounds_used", "mandatory_stop_pending"}
-    assert flags["mandatory_stop_pending"] in (True, False, None)
+    assert flags["stops_made"] == stops
+    assert flags["compounds_used"] == compounds
+    assert flags["mandatory_stop_pending"] is expected.pop(driver)
 
-    # Every rival the payload lists must also carry a verdict, since a rival
-    # missing from the map is treated as unknown and stops exempting itself.
+    assert {rival["driver"] for rival in state["rivals"]} == expected.keys()
     pending = state["rival_stop_pending"]
-    listed = {r["driver"] for r in state["rivals"] if r.get("driver")}
-    assert listed <= set(pending), f"rivals with no obligation verdict: {listed - set(pending)}"
+    assert pending.keys() == expected.keys()
+    for rival, verdict in expected.items():
+        assert pending[rival] is verdict, f"{rival}: expected {verdict}, got {pending[rival]}"
 
 
 # ---------------------------------------------------------------------------
