@@ -15,6 +15,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import subprocess
+import sys
 
 import pytest
 from backend.services.chatbot import chat_engine
@@ -62,6 +65,73 @@ def test_models_lists_the_loaded_model(fake_openai, chat_app_client):
     resp = chat_app_client.get(f"{CHAT}/models")
     assert resp.status_code == 200
     assert "fake-model" in resp.json()["models"]
+
+
+@pytest.mark.parametrize("legacy", [None, "invalid-provider"])
+def test_cold_chat_without_a_valid_provider_never_attempts_io(monkeypatch, legacy):
+    monkeypatch.delenv("F1_LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "fictional-key")
+    if legacy is not None:
+        monkeypatch.setenv("LLM_PROVIDER", legacy)
+    source = """
+import json
+from unittest.mock import patch
+from fastapi import FastAPI
+from starlette.testclient import TestClient
+
+with patch("requests.sessions.Session.request") as request:
+    from backend.api.v1.endpoints import chat
+    from backend.services.chatbot import chat_engine, llm_service
+
+    app = FastAPI()
+    app.include_router(chat.router)
+    with TestClient(app) as client, patch.object(chat_engine, "_safe_list_tools") as tools:
+        health = client.get("/chat/health")
+        assert health.status_code == 200 and health.json()["status"] == "unhealthy"
+        assert "Set F1_LLM_PROVIDER" in health.json()["message"]
+        models = client.get("/chat/models")
+        assert models.status_code == 503 and "Set F1_LLM_PROVIDER" in models.json()["detail"]
+        for route in ["message", "tool-message"]:
+            response = client.post(f"/chat/{route}", json={"text": "hello"})
+            assert response.status_code == 503 and "Set F1_LLM_PROVIDER" in response.json()["detail"]
+        plain = client.post("/chat/stream", json={"text": "hello"})
+        assert plain.status_code == 200 and "Set F1_LLM_PROVIDER" in plain.text
+        sse = client.post("/chat/tool-message-stream", json={"text": "hello"})
+        assert sse.status_code == 200 and "text/event-stream" in sse.headers["content-type"]
+        frames = [json.loads(line[6:]) for line in sse.text.splitlines() if line.startswith("data: ")]
+        assert len(frames) == 2 and frames[0]["token"] == frames[1]["error"]
+        assert "Set F1_LLM_PROVIDER" in frames[1]["error"]
+        tools.assert_not_called()
+    assert llm_service.COMPLETIONS_URL is None and llm_service.MODELS_URL is None
+    request.assert_not_called()
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", source],
+        env=os.environ.copy(),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_legacy_chat_reports_missing_strategy_provider_from_mcp(
+    fake_openai, chat_app_client, monkeypatch
+):
+    from backend import mcp_tools
+
+    monkeypatch.delenv("F1_LLM_PROVIDER", raising=False)
+    monkeypatch.setenv("LLM_PROVIDER", "lmstudio")
+    monkeypatch.setattr(mcp_tools, "_openapi_mounted", True)
+    fake_openai.push_tool_call("query_regulations", {"question": "What is the pit rule?"})
+
+    response = chat_app_client.post(f"{CHAT}/tool-message-stream", json={"text": "pit rule?"})
+
+    assert response.status_code == 200
+    assert "event: done\ndata: " in response.text
+    assert "Set F1_LLM_PROVIDER" in response.text
+    assert len(fake_openai.requests) == 1
 
 
 # ---------------------------------------------------------------------------

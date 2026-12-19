@@ -27,6 +27,7 @@ import logging
 from contextlib import nullcontext
 from typing import Any
 
+from backend.core.config import ProviderConfigurationError, STRATEGY_PROVIDER_GUIDANCE
 from backend.models.tool_schemas import is_tool_allowed
 
 logger = logging.getLogger(__name__)
@@ -130,6 +131,7 @@ async def call_mcp_tool(
     Errors from the tool propagate up untouched.
     """
     from fastmcp import Client
+    from fastmcp.exceptions import ToolError
 
     from backend.core.mcp_audit import chat_tool_request
     from backend.mcp_tools import _mount_openapi_tools, mcp  # noqa: F401
@@ -142,7 +144,12 @@ async def call_mcp_tool(
     audit_context = chat_tool_request(request_id) if request_id is not None else nullcontext()
     with audit_context:
         async with Client(mcp) as client:
-            result = await client.call_tool(name, arguments or {})
+            try:
+                result = await client.call_tool(name, arguments or {})
+            except ToolError as exc:
+                if str(exc) == STRATEGY_PROVIDER_GUIDANCE:
+                    raise ProviderConfigurationError(STRATEGY_PROVIDER_GUIDANCE) from exc
+                raise
 
     raw = getattr(result, "data", None)
     if raw is None:

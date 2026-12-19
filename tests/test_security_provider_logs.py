@@ -6,10 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from backend.core.config import (
+    ProviderConfigurationError,
     configured_chat_provider,
     configured_strategy_provider,
     provider_api_urls,
-    resolve_simulation_provider,
 )
 from backend.services.chatbot import llm_service
 from backend.services.chatbot.llm_service import LLMServiceError
@@ -33,15 +33,26 @@ def test_legacy_chat_alias_cannot_switch_the_strategy_provider(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "openai")
 
     assert configured_chat_provider() == "openai"
-    assert configured_strategy_provider() == "lmstudio"
-    assert resolve_simulation_provider() == "lmstudio"
+    with pytest.raises(ProviderConfigurationError, match="Set F1_LLM_PROVIDER"):
+        configured_strategy_provider()
 
 
 def test_primary_provider_setting_selects_both_paths(monkeypatch):
     monkeypatch.setenv("F1_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("LLM_PROVIDER", "lmstudio")
 
     assert configured_chat_provider() == "openai"
     assert configured_strategy_provider() == "openai"
+
+
+@pytest.mark.parametrize("value", ["", "  ", "invalid-private-setting"])
+def test_invalid_primary_chat_setting_does_not_fall_back_to_legacy_alias(monkeypatch, value):
+    monkeypatch.setenv("F1_LLM_PROVIDER", value)
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+
+    with pytest.raises(ProviderConfigurationError, match="Set F1_LLM_PROVIDER") as error:
+        configured_chat_provider()
+    assert "private-setting" not in str(error.value)
 
 
 def test_provider_error_logs_do_not_contain_prompts_keys_or_response_bodies(monkeypatch, caplog):
