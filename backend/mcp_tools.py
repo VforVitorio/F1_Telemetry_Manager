@@ -23,7 +23,13 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
-from backend.core.config import api_key, backend_internal_host, backend_port
+from backend.core.config import (
+    ProviderConfigurationError,
+    api_key,
+    backend_internal_host,
+    backend_port,
+    configured_strategy_provider,
+)
 from backend.core.gp_paths import (
     InvalidGPError,
     resolve_race_dir,
@@ -411,6 +417,8 @@ def _catch_tool_input_error(fn):
             return str(exc)
         except InvalidGPError:
             return "Unknown GP or unavailable race path."
+        except ProviderConfigurationError as exc:
+            raise ToolError(str(exc)) from None
         except Exception as exc:
             logger.warning("MCP tool %s failed (%s)", fn.__name__, type(exc).__name__)
             raise ToolError(TOOL_ERROR) from None
@@ -499,6 +507,7 @@ def predict_tire(gp: str, driver: str, lap: int, year: int = 2025) -> str:
     Returns compound, degradation rate, cliff estimates (P10/P50/P90),
     and a warning level (LOW/MEDIUM/HIGH/CRITICAL).
     """
+    configured_strategy_provider()
     from src.agents.tire_agent import run_tire_agent_from_state
 
     lap_state = _build_lap_state(gp, driver, lap, year)
@@ -516,6 +525,7 @@ def predict_situation(gp: str, driver: str, lap: int, year: int = 2025) -> str:
     prediction.  Returns overtake_prob, sc_prob_3lap, threat_level, and
     contextual factors.
     """
+    configured_strategy_provider()
     from src.agents.race_situation_agent import run_race_situation_agent_from_state
 
     lap_state = _build_lap_state(gp, driver, lap, year)
@@ -532,6 +542,7 @@ def predict_pit(gp: str, driver: str, lap: int, year: int = 2025) -> str:
     Uses N28 HistGBT quantile model for stop duration (P05/P50/P95)
     and N16 LightGBM for undercut success probability.
     """
+    configured_strategy_provider()
     from src.agents.pit_strategy_agent import run_pit_strategy_agent_from_state
 
     lap_state = _build_lap_state(gp, driver, lap, year)
@@ -548,6 +559,7 @@ def analyze_radio(gp: str, driver: str, lap: int, year: int = 2025) -> str:
     Runs the N29 NLP pipeline (RoBERTa sentiment, SetFit intent, BERT NER)
     on available radio transcripts and returns alerts, sentiment, and entities.
     """
+    configured_strategy_provider()
     from backend.api.v1.endpoints.strategy import _get_radio_runner, _rcm_events_for_lap
     from src.agents.radio_agent import RadioMessage, RCMEvent, run_radio_agent_from_state
 
@@ -596,9 +608,10 @@ def query_regulations(question: str, year: int | None = None) -> str:
     is omitted, every indexed season remains eligible; when provided, the
     retriever scopes both its tool call and citation lookup to that season.
     """
+    normalized_year = _normalize_year(year) if year is not None else None
+    configured_strategy_provider()
     from src.agents.rag_agent import run_rag_agent
 
-    normalized_year = _normalize_year(year) if year is not None else None
     result = run_rag_agent(question, year=normalized_year)
     return _format_result(_serialize(result))
 
@@ -618,6 +631,7 @@ def recommend_strategy(
     Returns the recommended action, confidence, scenario scores, and
     per-agent reasoning summaries.
     """
+    configured_strategy_provider()
     from backend.utils.race_state_builder import build_race_state
     from src.agents.strategy_orchestrator import run_strategy_orchestrator_from_state
 

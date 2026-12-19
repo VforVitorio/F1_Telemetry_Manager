@@ -39,12 +39,13 @@ import asyncio
 import logging
 from typing import Any, AsyncGenerator, Callable, Generator
 
-from backend.core.config import clamp_max_tokens
+from backend.core.config import ProviderConfigurationError, clamp_max_tokens
 from backend.core.public_errors import PROVIDER_ERROR, TOOL_ERROR
 from backend.models.tool_schemas import TOOL_DISPLAY_MAP, DisplayType, ToolName, is_tool_allowed
 from backend.services.chatbot.llm_service import (
     bounded_tool_evidence,
     build_messages,
+    require_chat_provider,
     send_message,
     stream_message,
 )
@@ -175,6 +176,7 @@ async def stream_response(
     # cap before any provider call. Covers both /tool-message and
     # /tool-message-stream (get_response funnels through here), and both LLM
     # round-trips below reuse this clamped value.
+    require_chat_provider()
     max_tokens = clamp_max_tokens(max_tokens)
     set_stage(request_id, "preparing_tools")
     yield ("stage", {"stage": "preparing_tools"})
@@ -526,6 +528,8 @@ async def _safe_call_tool(
         if isinstance(data, dict) and (data.get("error") or data.get("detail")):
             return None, TOOL_ERROR
         return data, None
+    except ProviderConfigurationError:
+        raise
     except Exception as exc:
         logger.warning("MCP chat tool dispatch failed (%s)", type(exc).__name__)
         return None, TOOL_ERROR

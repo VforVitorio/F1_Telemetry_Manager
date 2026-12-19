@@ -107,7 +107,7 @@ class StartEvent(BaseModel):
     lap_end: int
     total_laps: int
     no_llm: bool
-    provider: str
+    provider: str | None
     timestamp: str
 
 
@@ -751,11 +751,11 @@ def _finalize_summary(
 
 def simulate_race(config: SimConfig) -> Generator[dict[str, Any], None, None]:
     """Validate the configured provider before returning the deferred event stream."""
-    provider = resolve_simulation_provider(config.provider)
+    provider = resolve_simulation_provider(config.provider, no_llm=config.no_llm)
     return _simulate_race(config, provider)
 
 
-def _simulate_race(config: SimConfig, provider: str) -> Generator[dict[str, Any], None, None]:
+def _simulate_race(config: SimConfig, provider: str | None) -> Generator[dict[str, Any], None, None]:
     """Yield a ``start`` event, one ``lap`` per lap, and a closing ``summary``.
 
     The generator is exception-safe at the lap level: a per-lap failure emits

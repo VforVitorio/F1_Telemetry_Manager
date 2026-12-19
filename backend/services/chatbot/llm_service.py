@@ -1,9 +1,8 @@
 """
 LLM Service — Unified interface for LM Studio (local) and OpenAI (cloud).
 
-Switch between providers via the LLM_PROVIDER env var:
-  - LLM_PROVIDER=lmstudio  (default) → local LM Studio at localhost:1234
-  - LLM_PROVIDER=openai               → OpenAI API with OPENAI_API_KEY
+Set F1_LLM_PROVIDER to lmstudio for the local server or openai for the cloud API.
+LLM_PROVIDER is a legacy chat alias when F1_LLM_PROVIDER is unset.
 
 When using OpenAI, the model defaults to gpt-5.4-mini for general chat
 and can be overridden per-call via the model parameter or the
@@ -18,7 +17,12 @@ from typing import Any, Dict, Generator, List, Optional
 
 import requests
 
-from backend.core.config import configured_chat_provider, provider_api_urls
+from backend.core.config import (
+    ProviderConfigurationError,
+    STRATEGY_PROVIDER_GUIDANCE,
+    configured_chat_provider,
+    provider_api_urls,
+)
 from backend.core.public_errors import PROVIDER_ERROR
 from backend.models.chat_models import MAX_HISTORY_MESSAGES, MAX_MESSAGE_CHARS
 
@@ -43,7 +47,11 @@ _TOOL_EVIDENCE_MAX_CHARS = 4_000
 # ---------------------------------------------------------------------------
 # Provider configuration
 # ---------------------------------------------------------------------------
-LLM_PROVIDER = configured_chat_provider()
+LLM_PROVIDER: str | None
+try:
+    LLM_PROVIDER = configured_chat_provider()
+except ProviderConfigurationError:
+    LLM_PROVIDER = None
 
 # LM Studio (local)
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
@@ -51,8 +59,10 @@ OPENAI_DEFAULT_MODEL = os.getenv("OPENAI_CHAT_MODEL", "gpt-5.4-mini")
 
 # Resolve provider URLs once at startup, from the same configuration module as
 # the backend's other provider settings. The provider is process-scoped.
-_is_openai = LLM_PROVIDER.lower() == "openai"
-COMPLETIONS_URL, MODELS_URL = provider_api_urls(LLM_PROVIDER)
+_is_openai = LLM_PROVIDER == "openai"
+COMPLETIONS_URL, MODELS_URL = (
+    provider_api_urls(LLM_PROVIDER) if LLM_PROVIDER is not None else (None, None)
+)
 # Every provider call gets a FINITE timeout so a hung backend (a stuck local
 # model, a dead socket) errors instead of freezing the server forever
 # (Security S-5 / LLM-cost L-1). LM Studio gets a more generous default because
@@ -101,6 +111,12 @@ class LLMServiceError(Exception):
     pass
 
 
+def require_chat_provider() -> None:
+    """Fail before any request or tool discovery if chat has no provider."""
+    if LLM_PROVIDER is None:
+        raise ProviderConfigurationError(STRATEGY_PROVIDER_GUIDANCE)
+
+
 def check_health() -> Dict[str, Any]:
     """
     Check if LM Studio is accessible and healthy.
@@ -111,6 +127,12 @@ def check_health() -> Dict[str, Any]:
     Raises:
         LLMServiceError: If LM Studio is not accessible
     """
+    if LLM_PROVIDER is None:
+        return {
+            "status": "unhealthy",
+            "lm_studio_reachable": False,
+            "message": STRATEGY_PROVIDER_GUIDANCE,
+        }
     try:
         provider = "OpenAI" if _is_openai else "LM Studio"
         response = requests.get(MODELS_URL, headers=_headers(), timeout=5)
@@ -155,6 +177,7 @@ def get_available_models() -> List[str]:
     Raises:
         LLMServiceError: If unable to fetch models
     """
+    require_chat_provider()
     try:
         response = requests.get(MODELS_URL, headers=_headers(), timeout=5)
 
@@ -211,6 +234,7 @@ def send_message(
     Raises:
         LLMServiceError: If the request fails.
     """
+    require_chat_provider()
     try:
         resolved_model = _default_model(model)
 
@@ -293,6 +317,7 @@ def stream_message(
     Raises:
         LLMServiceError: If the request fails
     """
+    require_chat_provider()
     try:
         resolved_model = _default_model(model)
 

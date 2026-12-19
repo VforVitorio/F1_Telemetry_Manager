@@ -13,30 +13,59 @@ load_dotenv(Path(__file__).resolve().parent.parent.parent / ".env", override=Tru
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:8501")
 
 
-def _normalize_llm_provider(value: str) -> str:
-    return "openai" if value == "openai" else "lmstudio"
+_LLM_PROVIDERS = ("openai", "lmstudio")
+STRATEGY_PROVIDER_GUIDANCE = (
+    "Set F1_LLM_PROVIDER=openai or F1_LLM_PROVIDER=lmstudio in the backend environment "
+    "or .env file and restart the backend."
+)
+
+
+class ProviderConfigurationError(ValueError):
+    """The backend has no supported provider configured for this operation."""
+
+
+class ProviderConflictError(ValueError):
+    """The simulation's provider assertion conflicts with the backend provider."""
 
 
 def configured_chat_provider() -> str:
     """Read the chat provider, retaining its legacy ``LLM_PROVIDER`` alias."""
-    configured = os.getenv("F1_LLM_PROVIDER", os.getenv("LLM_PROVIDER", "lmstudio"))
-    return _normalize_llm_provider(configured)
+    if "F1_LLM_PROVIDER" in os.environ:
+        return configured_strategy_provider()
+    legacy = os.getenv("LLM_PROVIDER")
+    if legacy is not None and legacy in _LLM_PROVIDERS:
+        return legacy
+    raise ProviderConfigurationError(STRATEGY_PROVIDER_GUIDANCE)
 
 
 def configured_strategy_provider() -> str:
     """Read the strategy provider; only ``F1_LLM_PROVIDER`` controls agents."""
-    return _normalize_llm_provider(os.getenv("F1_LLM_PROVIDER", "lmstudio"))
+    provider = os.getenv("F1_LLM_PROVIDER")
+    if provider is not None and provider in _LLM_PROVIDERS:
+        return provider
+    raise ProviderConfigurationError(STRATEGY_PROVIDER_GUIDANCE)
 
 
-def resolve_simulation_provider(requested: str | None = None) -> str:
+def resolve_simulation_provider(
+    requested: str | None = None, *, no_llm: bool = False
+) -> str | None:
     """Return the process provider and reject per-request provider switching.
 
     The strategy agents read ``F1_LLM_PROVIDER`` and cache their clients. The
     legacy ``LLM_PROVIDER`` alias remains chat-only and cannot switch agents.
     """
-    process_provider = configured_strategy_provider()
+    if no_llm:
+        return None
+    if requested is not None and requested not in _LLM_PROVIDERS:
+        raise ValueError("A simulation provider must be openai or lmstudio.")
+    try:
+        process_provider = configured_strategy_provider()
+    except ProviderConfigurationError as exc:
+        raise ProviderConfigurationError(
+            f"{exc} For a deterministic simulation, send no_llm=true."
+        ) from exc
     if requested is not None and requested != process_provider:
-        raise ValueError(
+        raise ProviderConflictError(
             f"Requested provider '{requested}' conflicts with backend process provider "
             f"'{process_provider}'. Set F1_LLM_PROVIDER={requested} and restart the backend; "
             "provider switching per request is unsupported."
@@ -52,9 +81,11 @@ def provider_api_urls(provider: str) -> tuple[str, str]:
     """
     if provider == "openai":
         base_url = "https://api.openai.com/v1"
-    else:
+    elif provider == "lmstudio":
         host = os.getenv("LM_STUDIO_HOST") or "localhost"
         base_url = f"http://{host}:1234/v1"
+    else:
+        raise ProviderConfigurationError(STRATEGY_PROVIDER_GUIDANCE)
 
     base_url = base_url.rstrip("/")
     return f"{base_url}/chat/completions", f"{base_url}/models"

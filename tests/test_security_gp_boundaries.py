@@ -376,6 +376,67 @@ def test_simulation_setup_failure_safe(mounted_client, monkeypatch, caplog):
     assert "FileNotFoundError" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("route", "payload"),
+    [
+        ("tire", {"lap_state": {}}),
+        ("situation", {"lap_state": {}}),
+        ("pit", {"lap_state": {}}),
+        ("radio", {"lap_state": {}}),
+        ("rag", {"question": "pit rules"}),
+        ("recommend", {"lap_state": {}}),
+    ],
+)
+def test_llm_strategy_routes_reject_missing_configuration_before_data_load(
+    route, payload, mounted_client, monkeypatch
+):
+    def forbidden():
+        pytest.fail("A provider-gated request entered the data dependency")
+
+    monkeypatch.delenv("F1_LLM_PROVIDER", raising=False)
+    monkeypatch.setitem(mounted_client.app.dependency_overrides, strategy._require_laps_df, forbidden)
+
+    response = mounted_client.post(f"/api/v1/strategy/{route}", json=payload)
+
+    assert response.status_code == 503
+    assert "Set F1_LLM_PROVIDER" in response.json()["detail"]
+    assert mounted_client.get("/health").json() == {"status": "ok"}
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected_status", "detail"),
+    [
+        (None, 503, "no_llm=true"),
+        ("", 503, "Set F1_LLM_PROVIDER"),
+        ("invalid-private-setting", 503, "Set F1_LLM_PROVIDER"),
+        ("lmstudio", 409, "conflicts with backend process provider"),
+    ],
+)
+def test_llm_simulation_rejects_configuration_before_setup(
+    configured, expected_status, detail, mounted_client, monkeypatch
+):
+    def forbidden(*args, **kwargs):
+        pytest.fail("A rejected simulation entered setup")
+
+    if configured is None:
+        monkeypatch.delenv("F1_LLM_PROVIDER", raising=False)
+    else:
+        monkeypatch.setenv("F1_LLM_PROVIDER", configured)
+    monkeypatch.setattr(strategy, "_resolve_race_dir", forbidden)
+    payload = {"gp": "Melbourne", "driver": "NOR", "team": "McLaren", "provider": "openai"}
+
+    response = mounted_client.post("/api/v1/strategy/simulate", json=payload)
+
+    assert response.status_code == expected_status
+    assert detail in response.json()["detail"]
+    assert "private-setting" not in response.text
+    config = simulator.SimConfig(2025, "Melbourne", "NOR", "McLaren", provider="openai")
+    monkeypatch.setattr(simulator, "_simulate_race", forbidden)
+    with pytest.raises(ValueError, match=detail):
+        simulator.simulate_race(config)
+    assert os.getenv("F1_LLM_PROVIDER") == configured
+
+
 def test_agent_validation_failure_safe(mounted_client, monkeypatch, caplog):
     def fail(*args, **kwargs):
         raise ValueError(MARKER)
@@ -394,6 +455,7 @@ def test_agent_validation_failure_safe(mounted_client, monkeypatch, caplog):
 def test_per_lap_failure_on_real_replay(mounted_client, tmp_path, monkeypatch, caplog):
     """Read a real temporary parquet through replay, injecting only the failing agent."""
     monkeypatch.setenv("F1_STRAT_DATA_ROOT", str(tmp_path))
+    monkeypatch.setenv("F1_LLM_PROVIDER", "invalid")
     race = tmp_path / "raw" / "2025" / "Melbourne"
     race.mkdir(parents=True)
     frame = pd.DataFrame(
@@ -435,7 +497,13 @@ def test_per_lap_failure_on_real_replay(mounted_client, tmp_path, monkeypatch, c
     monkeypatch.setattr(simulator, "_run_no_llm_path", fail)
     response = mounted_client.post(
         "/api/v1/strategy/simulate",
-        json={"gp": "Melbourne", "driver": "NOR", "team": "McLaren", "no_llm": True},
+        json={
+            "gp": "Melbourne",
+            "driver": "NOR",
+            "team": "McLaren",
+            "no_llm": True,
+            "provider": "invalid",
+        },
     )
     events = [
         json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")
@@ -443,6 +511,7 @@ def test_per_lap_failure_on_real_replay(mounted_client, tmp_path, monkeypatch, c
     assert [event["type"] for event in events] == ["start", "error", "error", "summary"], (
         response.text
     )
+    assert events[0]["data"]["provider"] is None
     assert [event["data"]["lap"] for event in events if event["type"] == "error"] == [1, 2]
     assert events[-1]["data"]["status"]["error_laps"] == 2
     assert MARKER.split()[0] not in response.text

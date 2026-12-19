@@ -21,7 +21,12 @@ import pandas as pd
 # ---------------------------------------------------------------------------
 # Repo-root injection — `src/agents/` must be importable from here
 # ---------------------------------------------------------------------------
-from backend.core.config import resolve_simulation_provider
+from backend.core.config import (
+    ProviderConfigurationError,
+    ProviderConflictError,
+    configured_strategy_provider,
+    resolve_simulation_provider,
+)
 from backend.core.gp_paths import (
     InvalidGPError,
     contained_data_path,
@@ -35,7 +40,7 @@ from backend.core.public_errors import INTERNAL_ERROR
 from backend.core.rate_limit import rate_limit
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 _REPO_ROOT = get_repo_root()
 if str(_REPO_ROOT) not in sys.path:
@@ -78,6 +83,14 @@ async def _validate_gp_boundary(request: Request) -> None:
 router = APIRouter(
     prefix="/strategy", tags=["strategy"], dependencies=[Depends(_validate_gp_boundary)]
 )
+
+
+def _require_strategy_provider() -> None:
+    """Reject LLM-backed strategy requests before loading data or agents."""
+    try:
+        configured_strategy_provider()
+    except ProviderConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -1215,7 +1228,10 @@ def predict_tire_range(
 @router.post(
     "/tire",
     response_model=StrategyResponse,
-    dependencies=[Depends(rate_limit("tire", capacity=20, per_minute=60))],
+    dependencies=[
+        Depends(rate_limit("tire", capacity=20, per_minute=60)),
+        Depends(_require_strategy_provider),
+    ],
 )
 def predict_tire(
     request: TireRequest,
@@ -1245,7 +1261,10 @@ def predict_tire(
 @router.post(
     "/situation",
     response_model=StrategyResponse,
-    dependencies=[Depends(rate_limit("situation", capacity=20, per_minute=60))],
+    dependencies=[
+        Depends(rate_limit("situation", capacity=20, per_minute=60)),
+        Depends(_require_strategy_provider),
+    ],
 )
 def predict_situation(
     request: SituationRequest,
@@ -1275,7 +1294,10 @@ def predict_situation(
 @router.post(
     "/pit",
     response_model=StrategyResponse,
-    dependencies=[Depends(rate_limit("pit", capacity=20, per_minute=60))],
+    dependencies=[
+        Depends(rate_limit("pit", capacity=20, per_minute=60)),
+        Depends(_require_strategy_provider),
+    ],
 )
 def predict_pit(
     request: PitRequest,
@@ -1305,7 +1327,10 @@ def predict_pit(
 @router.post(
     "/radio",
     response_model=StrategyResponse,
-    dependencies=[Depends(rate_limit("radio", capacity=20, per_minute=60))],
+    dependencies=[
+        Depends(rate_limit("radio", capacity=20, per_minute=60)),
+        Depends(_require_strategy_provider),
+    ],
 )
 def analyze_radio(
     request: RadioRequest,
@@ -1347,7 +1372,10 @@ def analyze_radio(
 @router.post(
     "/rag",
     response_model=StrategyResponse,
-    dependencies=[Depends(rate_limit("rag", capacity=5, per_minute=10))],
+    dependencies=[
+        Depends(rate_limit("rag", capacity=5, per_minute=10)),
+        Depends(_require_strategy_provider),
+    ],
 )
 def query_rag(request: RagRequest):
     """Run the RAG Agent (N30) to answer a regulation question."""
@@ -1445,7 +1473,10 @@ def _rcm_events_for_lap(
 @router.post(
     "/recommend",
     response_model=StrategyResponse,
-    dependencies=[Depends(rate_limit("recommend", capacity=5, per_minute=10))],
+    dependencies=[
+        Depends(rate_limit("recommend", capacity=5, per_minute=10)),
+        Depends(_require_strategy_provider),
+    ],
 )
 def recommend_strategy(
     request: RecommendRequest,
@@ -1728,16 +1759,23 @@ class SimulateRequest(BaseModel):
     provider: Optional[str] = Field(
         None,
         pattern="^(lmstudio|openai)$",
-        description="Optional provider assertion. It must match the backend process configuration.",
+        description="Provider assertion for LLM runs. It must match the backend configuration.",
     )
     interval_s: float = Field(0.0, ge=0.0, le=10.0)
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def ignore_provider_when_disabled(cls, value: Any, info: ValidationInfo) -> Any:
+        """Skip provider validation when the request disables inference."""
+        return None if info.data.get("no_llm") else value
 
 
 @router.post(
     "/simulate",
     dependencies=[Depends(rate_limit("simulate", capacity=3, per_minute=3))],
     responses={
-        409: {"description": "The requested provider differs from the backend process provider."}
+        409: {"description": "The requested provider differs from the backend process provider."},
+        503: {"description": "The backend requires an explicit provider for LLM simulations."},
     },
 )
 def simulate(req: SimulateRequest):
@@ -1750,22 +1788,19 @@ def simulate(req: SimulateRequest):
     idle timeouts.
     """
     try:
-        provider = resolve_simulation_provider(req.provider)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-    try:
+        provider = resolve_simulation_provider(req.provider, no_llm=req.no_llm)
         _resolve_race_dir(req.year, req.gp)
         validate_radio_paths(req.year, req.gp)
+        from backend.services.simulation import SimConfig, simulate_race
+
+        config = SimConfig(**req.model_dump(exclude={"provider"}), provider=provider)
+        simulation = simulate_race(config)
+    except ProviderConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ProviderConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except InvalidGPError as exc:
         raise HTTPException(400, detail="Unknown GP or unavailable race path.") from exc
-    from backend.services.simulation import SimConfig, simulate_race
-
-    config = SimConfig(**req.model_dump(exclude={"provider"}), provider=provider)
-    try:
-        simulation = simulate_race(config)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     def event_stream():
         lap_count = 0
