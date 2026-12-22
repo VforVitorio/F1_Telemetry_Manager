@@ -11,7 +11,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 
-from backend.core.config import ProviderConfigurationError, clamp_max_tokens
+from backend.core.config import STRATEGY_PROVIDER_GUIDANCE, ProviderConfigurationError, clamp_max_tokens
 from backend.core.public_errors import INTERNAL_ERROR, PROVIDER_ERROR
 from backend.core.rate_limit import rate_limit
 from fastapi.responses import StreamingResponse
@@ -70,7 +70,7 @@ async def get_models():
         models = get_available_models()
         return {"models": models}
     except ProviderConfigurationError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail=STRATEGY_PROVIDER_GUIDANCE) from exc
     except LLMServiceError as exc:
         logger.error("Provider model discovery failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail=PROVIDER_ERROR) from exc
@@ -123,7 +123,7 @@ async def send_chat_message(request: ChatRequest):
             raise HTTPException(status_code=500, detail="Invalid response from LM Studio")
 
     except ProviderConfigurationError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail=STRATEGY_PROVIDER_GUIDANCE) from exc
     except LLMServiceError as exc:
         logger.error("Provider message failed (%s)", type(exc).__name__)
 
@@ -200,8 +200,8 @@ async def stream_chat_message(request: ChatRequest):
                     max_tokens=clamp_max_tokens(request.max_tokens),
                 ):
                     yield chunk
-            except ProviderConfigurationError as exc:
-                yield f"\n\nError: {exc}"
+            except ProviderConfigurationError:
+                yield f"\n\nError: {STRATEGY_PROVIDER_GUIDANCE}"
             except LLMServiceError as exc:
                 logger.error("Provider stream failed (%s)", type(exc).__name__)
                 yield f"\n\nError: {PROVIDER_ERROR}"
@@ -280,7 +280,7 @@ async def tool_message(
             tool_result=result.get("tool_result"),
         )
     except ProviderConfigurationError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail=STRATEGY_PROVIDER_GUIDANCE) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -323,8 +323,8 @@ async def tool_message_stream(
                 stream_tokens=request.stream_tokens,
             ):
                 yield _sse(event_name, payload)
-        except ProviderConfigurationError as exc:
-            message = str(exc)
+        except ProviderConfigurationError:
+            message = STRATEGY_PROVIDER_GUIDANCE
             yield _sse("token", {"token": message})
             yield _sse("done", {"error": message})
         except Exception as exc:
