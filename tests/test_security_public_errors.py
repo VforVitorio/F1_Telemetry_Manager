@@ -5,6 +5,7 @@ import logging
 
 import pytest
 from backend.api.v1.endpoints import chat
+from backend.core.config import STRATEGY_PROVIDER_GUIDANCE, ProviderConfigurationError
 from backend.services.chatbot import chat_engine, llm_service
 
 MARKER = r"Fictional225_7f8a C:\private-fictional\provider-body-225.json"
@@ -157,3 +158,40 @@ def test_provider_transport_diagnostics(exception, path, chat_app_client, monkey
     assert MARKER.split()[0] not in response.text
     assert MARKER not in caplog.text
     assert exception.__name__ in caplog.text
+
+
+@pytest.mark.parametrize(
+    "path", ["models", "message", "stream", "tool-message", "tool-message-stream"]
+)
+def test_provider_configuration_is_public_only(path, chat_app_client, monkeypatch):
+    def fail(*args, **kwargs):
+        raise ProviderConfigurationError(MARKER)
+
+    async def fail_json(**kwargs):
+        fail()
+
+    async def fail_stream(**kwargs):
+        fail()
+        yield
+
+    monkeypatch.setattr(chat, "get_available_models", fail)
+    monkeypatch.setattr(chat, "lm_send_message", fail)
+    monkeypatch.setattr(chat, "lm_stream_message", fail)
+    monkeypatch.setattr(chat_engine, "get_response", fail_json)
+    monkeypatch.setattr(chat_engine, "stream_response", fail_stream)
+    url = f"/api/v1/chat/{path}"
+    if path == "models":
+        response = chat_app_client.get(url)
+    else:
+        response = chat_app_client.post(url, json={"text": "hello"})
+    assert MARKER.split()[0] not in response.text
+    if path == "tool-message-stream":
+        assert response.status_code == 200
+        assert response.text.count(STRATEGY_PROVIDER_GUIDANCE) == 2
+        assert "event: token" in response.text and "event: done" in response.text
+    elif path == "stream":
+        assert response.status_code == 200
+        assert response.text == f"\n\nError: {STRATEGY_PROVIDER_GUIDANCE}"
+    else:
+        assert response.status_code == 503
+        assert response.json()["detail"] == STRATEGY_PROVIDER_GUIDANCE
