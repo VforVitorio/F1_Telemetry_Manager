@@ -149,7 +149,7 @@ def test_warmup_refreshes_featured_laps_after_raw_restore_without_audio(client, 
     (race / "metadata.json").write_text("{}", encoding="utf-8")
 
     def cached_preparation(year, gp, *, show_progress):
-        assert (year, gp, show_progress) == (2025, "Miami", True)
+        assert (year, gp, show_progress) == (2025, "Miami", False)
         return race
 
     def no_audio(*args, **kwargs):

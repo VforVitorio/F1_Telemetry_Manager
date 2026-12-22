@@ -70,7 +70,7 @@ def warmup(request: WarmupRequest) -> WarmupResult:
     except InvalidGPError as exc:
         raise HTTPException(400, detail="Race data path is unavailable.") from exc
     except Exception as exc:
-        logger.error("Strategy warmup failed for %s %d (%s)", gp, request.year, type(exc).__name__)
+        logger.error("Strategy warmup failed (%s)", type(exc).__name__)
         raise HTTPException(
             503, detail="Strategy data or local models are unavailable. Check the backend logs."
         ) from exc
@@ -95,8 +95,8 @@ def _prepare_strategy(year: int, gp: str) -> WarmupResult:
     contained_data_path("processed", f"laps_featured_{year}.parquet")
     rcm_path = _validate_rcm_paths(year, gp)
 
-    logger.info("Preparing strategy data for %s %d", gp, year)
-    race_dir = ensure_strategy_data(year, gp, show_progress=True)
+    logger.info("Preparing strategy data")
+    race_dir = ensure_strategy_data(year, gp, show_progress=False)
     if resolve_race_dir(year, gp) != race_dir.resolve():
         raise InvalidGPError("Prepared race directory does not match the replay directory")
     laps = get_laps_df(year)
@@ -109,9 +109,9 @@ def _prepare_strategy(year: int, gp: str) -> WarmupResult:
     if laps is None or not laps["GP_Name"].eq(gp).any():
         raise FileNotFoundError(f"No featured laps for {gp} {year}")
 
-    logger.info("Loading local strategy models for %s %d", gp, year)
+    logger.info("Loading local strategy models")
     prewarm_models("rich", warm_nlp=False)
-    logger.info("Strategy warmup ready for %s %d", gp, year)
+    logger.info("Strategy warmup ready")
     return WarmupResult(
         year=year,
         gp=gp,
