@@ -16,13 +16,25 @@ if hasattr(sys.stderr, "reconfigure"):
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from backend.api.v1.endpoints import chat, circuit_domination, comparison, strategy, telemetry
+from backend.api.v1.endpoints import (
+    chat,
+    circuit_domination,
+    comparison,
+    strategy,
+    strategy_warmup,
+    telemetry,
+)
 from backend.core.auth import ApiKeyMiddleware, enforce_startup_security
 from backend.core.config import FRONTEND_URL, mcp_enabled
 from backend.mcp_tools import _mount_openapi_tools
 from backend.mcp_tools import mcp as mcp_server
 
 logger = logging.getLogger(__name__)
+
+# Hub downloads can redirect to signed URLs. The transport's INFO request
+# records include the query string even when the application logs only a phase.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpx2").setLevel(logging.WARNING)
 
 
 class _LegacyMCPPathAliasMiddleware:
@@ -115,6 +127,7 @@ app.include_router(chat.router, prefix="/api/v1")
 
 # Add strategy router (N25–N31 agent pipeline)
 app.include_router(strategy.router, prefix="/api/v1")
+app.include_router(strategy_warmup.router, prefix="/api/v1")
 
 
 # Mount FastMCP server — MCP clients connect via Streamable HTTP at /mcp.

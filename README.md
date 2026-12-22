@@ -71,11 +71,19 @@ All endpoints sit under `/api/v1`. The full reference lives at [`docs/pages/back
 - **`/comparison/compare`**, two-driver fastest-lap comparison with synchronised delta.
 - **`/circuit-domination`**, microsector-level dominant-driver map.
 - **`/strategy`**, pace, tire degradation, situation, pit timing, radio NLP, FIA RAG and the orchestrated `recommend` endpoint that ties them together. Also drives the simulator (`/strategy/simulate`).
+- **`POST /strategy/warmup`** accepts a 2025 GP, such as `{"year": 2025, "gp": "Miami_Gardens"}`. It prepares replay data and loads the pace, situation, pit and tire models for this backend process. Check the backend logs for progress and the response for readiness, including the optional cached Race Control feed. The route uses shared API authentication and its own rate limit. Warmup uses local models and skips team-radio audio and transcription.
 - **Season-scoped regulation chat**, where `query_regulations` and `POST /api/v1/strategy/rag` accept an optional `year`. Omitting it keeps the historical unscoped lookup; supplying it selects the matching FIA rulebook.
 - **`/chat`**, message, stream, tool-message and tool-message-stream. The tool-message endpoints implement the OpenAI tool-calling loop against the strategy MCP tools; `/stream` is the plain chat passthrough.
 - **`/mcp/`**: FastMCP Streamable-HTTP transport. External MCP clients connect here to call the strategy tools directly.
 
 > The voice chat surface (STT → LLM → TTS) was retired in v2. It remains available in this repository's `legacy_version` branch. The current `main` surface is text chat plus the team-radio transcript pipeline; radio audio is not interactive voice chat.
+
+The backend and CLI use the parent package's data-root resolver. An explicit
+`F1_STRAT_DATA_ROOT` takes precedence. Relative paths resolve from the
+process's working directory. Without an override, use `data/` in a checkout
+or `~/.f1-strat/data` for an installed package. First-run downloads require a
+writable cache. The default read-only Compose data mount can warm an already
+populated cache.
 
 ## Project layout
 
