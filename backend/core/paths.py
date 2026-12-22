@@ -41,13 +41,23 @@ def get_repo_root() -> Path:
     return _find_git_root(Path(__file__).resolve().parent) or _DOCKER_FALLBACK
 
 
-def get_data_root() -> Path:
-    """Resolve the ``data/`` directory.
-
-    Precedence: ``$F1_STRAT_DATA_ROOT`` (docker-compose sets ``/app/data``) →
-    ``<repo root>/data``.
-    """
+def _standalone_data_root() -> Path:
     override = os.getenv("F1_STRAT_DATA_ROOT")
     if override:
-        return Path(override).expanduser()
-    return get_repo_root() / "data"
+        root = Path(override).expanduser().resolve()
+    else:
+        checkout = _find_git_root(Path(__file__).resolve().parent)
+        root = (checkout or (Path.home() / ".f1-strat")) / "data"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def get_data_root() -> Path:
+    """Use the parent's cache policy when mounted, including relative overrides."""
+    try:
+        from src.f1_strat_manager.data_cache import get_data_root as parent_data_root
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"src", "src.f1_strat_manager", "src.f1_strat_manager.data_cache"}:
+            raise
+        return _standalone_data_root()
+    return parent_data_root()

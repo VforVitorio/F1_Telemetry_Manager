@@ -62,16 +62,22 @@ def resolve_race_dir(year: int, gp: str) -> Path:
     """Return an allowlisted raw race folder, checking replay files for escapes."""
     friendly = validate_gp_name(gp)
     from src.arcade.config import GP_TO_LOCATION
+    from src.f1_strat_manager.data_cache import race_folder
 
     folder = GP_TO_LOCATION.get(friendly, friendly)
-    names = dict.fromkeys((folder, folder.replace(" ", "_"), friendly, friendly.replace(" ", "_")))
+    canonical = race_folder(year, friendly)
+    names = dict.fromkeys((canonical, canonical.replace("_", " "), folder, friendly))
+    existing = None
     for name in names:
         candidate = contained_data_path("raw", str(year), name)
-        for filename in ("laps.parquet", "weather.parquet", "metadata.json"):
-            contained_data_path("raw", str(year), name, filename)
-        if candidate.is_dir():
+        laps = contained_data_path("raw", str(year), name, "laps.parquet")
+        metadata = contained_data_path("raw", str(year), name, "metadata.json")
+        contained_data_path("raw", str(year), name, "weather.parquet")
+        if laps.is_file() and metadata.is_file():
             return candidate
-    return contained_data_path("raw", str(year), folder.replace(" ", "_"))
+        if candidate.is_dir():
+            existing = existing or candidate
+    return existing or contained_data_path("raw", str(year), canonical)
 
 
 def resolve_radio_slug(gp: str) -> str:

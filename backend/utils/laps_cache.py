@@ -25,9 +25,9 @@ _cache: Dict[int, pd.DataFrame] = {}
 from src.f1_strat_manager.laps_augment import augment_featured_laps  # noqa: E402
 
 
-def get_laps_df(year: int = 2025) -> Optional[pd.DataFrame]:
-    """Load the featured parquet for *year*, augmented from raw, and cache it."""
-    if year in _cache:
+def get_laps_df(year: int = 2025, *, refresh: bool = False) -> Optional[pd.DataFrame]:
+    """Load and cache featured laps, refreshing after warmup adds raw replay data."""
+    if not refresh and year in _cache:
         return _cache[year]
     try:
         path = contained_data_path("processed", f"laps_featured_{year}.parquet")
@@ -37,9 +37,6 @@ def get_laps_df(year: int = 2025) -> Optional[pd.DataFrame]:
     if not path.exists():
         logger.warning("Featured season Parquet is not available")
         return None
-    # The backend's data root honours $F1_STRAT_DATA_ROOT and its own .git walk, so
-    # pass it in rather than letting the parent resolve one that misses the submodule
-    # gitlink (#27).
     df = augment_featured_laps(pd.read_parquet(path), year, data_root=get_data_root())
     _cache[year] = df
     logger.info("Loaded featured season Parquet")

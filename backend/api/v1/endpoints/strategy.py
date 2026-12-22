@@ -13,7 +13,8 @@ telemetry backend is started.
 import json
 import logging
 import sys
-from pathlib import Path
+from collections.abc import Callable
+from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -375,7 +376,7 @@ def lap_range(gp: str, driver: str, year: int = 2025):
 # it through the SAME builder — the returned lap_state is byte-identical in
 # shape to the featured path.
 
-_RACE_LAPS_CACHE: Dict[tuple, Optional[pd.DataFrame]] = {}
+_RACE_LAPS_CACHE: Dict[tuple, pd.DataFrame] = {}
 
 
 def _resolve_race_dir(year: int, gp: str) -> Path:
@@ -400,7 +401,6 @@ def _get_race_laps_df(year: int, gp: str) -> Optional[pd.DataFrame]:
     path = race_dir / "laps.parquet"
     if not path.exists():
         logger.warning("Raw race Parquet is unavailable")
-        _RACE_LAPS_CACHE[key] = None
         return None
 
     df = pd.read_parquet(path)
@@ -1552,11 +1552,6 @@ def recommend_strategy(
 from src.f1_strat_manager.gp_slugs import COUNTRY_SLUG_BY_GP
 
 
-def _transcript_cache_root() -> Path:
-    """Base path for cached Whisper transcripts."""
-    return get_data_root() / "processed" / "radio_nlp"
-
-
 def _driver_number_to_code(year: int = 2025) -> dict:
     """Build a {driver_number: 'VER'} mapping from the featured parquet."""
     df = get_laps_df(year)
@@ -1566,13 +1561,7 @@ def _driver_number_to_code(year: int = 2025) -> dict:
     return dict(zip(mapping["DriverNumber"].astype(int), mapping["Driver"]))
 
 
-# The radio corpus is static for the life of the process, exactly like the raw
-# laps above, but both radio endpoints were re-reading their parquet and
-# re-parsing transcripts.json on every request — every click through a lap list
-# or a transcript. Same (year, slug) cache pattern, in the two places that were
-# missing it.
-_RADIO_CORPUS_CACHE: Dict[tuple, Optional[pd.DataFrame]] = {}
-_RADIO_TRANSCRIPT_CACHE: Dict[tuple, dict] = {}
+_RADIO_CORPUS_CACHE: Dict[tuple, pd.DataFrame] = {}
 
 
 def _get_radio_corpus(year: int, slug: str) -> Optional[pd.DataFrame]:
@@ -1583,35 +1572,53 @@ def _get_radio_corpus(year: int, slug: str) -> Optional[pd.DataFrame]:
     if key in _RADIO_CORPUS_CACHE:
         return _RADIO_CORPUS_CACHE[key]
 
-    frame = pd.read_parquet(path) if path.exists() else None
+    if not path.is_file():
+        return None
+    frame = pd.read_parquet(path)
     _RADIO_CORPUS_CACHE[key] = frame
     return frame
 
 
-def _get_radio_transcripts(year: int, slug: str) -> dict:
-    """Whisper transcripts for one race, keyed by audio path.
+def _legacy_radio_key(row: pd.Series, year: int, slug: str) -> str:
+    path = row.get("audio_path")
+    if not isinstance(path, str) or not path:
+        return ""
+    relative = PureWindowsPath(path)
+    if relative.anchor or ".." in relative.parts or ":" in path:
+        return ""
+    return relative.as_posix()
 
-    An empty dict is the honest answer for a race nobody has transcribed yet,
-    and it is also what a corrupt cache file yields — the audio and the lap
-    list are still worth serving without the text, so a bad JSON file degrades
-    the response rather than failing the request. It is logged rather than
-    swallowed, which the previous bare ``except Exception: pass`` did not do.
-    """
+
+def _legacy_radio_transcripts(path: Path) -> dict:
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        logger.warning("Transcript cache unreadable (%s)", type(exc).__name__)
+        return {}
+    if not isinstance(entries, dict):
+        return {}
+    return {
+        key.replace("\\", "/"): value
+        for key, value in entries.items()
+        if isinstance(value, dict) and isinstance(value.get("text"), str) and value["text"].strip()
+    }
+
+
+def _radio_transcript_lookup(
+    year: int, slug: str
+) -> tuple[Callable[[pd.Series, int, str], str], dict]:
+    """Read the contained per-race cache again so new transcripts are visible."""
     slug = resolve_radio_slug(slug)
     path = contained_data_path("processed", "radio_nlp", str(year), slug, "transcripts.json")
-    key = (year, slug, path)
-    if key in _RADIO_TRANSCRIPT_CACHE:
-        return _RADIO_TRANSCRIPT_CACHE[key]
-
-    transcripts: dict = {}
-    if path.exists():
-        try:
-            transcripts = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
-            logger.warning("Transcript cache unreadable (%s)", type(exc).__name__)
-
-    _RADIO_TRANSCRIPT_CACHE[key] = transcripts
-    return transcripts
+    try:
+        import src.f1_strat_manager.radio_cache as radio_cache
+    except ModuleNotFoundError as exc:
+        if exc.name != "src.f1_strat_manager.radio_cache":
+            raise
+        return _legacy_radio_key, _legacy_radio_transcripts(path)
+    return radio_cache.radio_key, radio_cache.read_transcripts(path, year, slug)
 
 
 @router.get("/radio-available-gps")
@@ -1660,7 +1667,7 @@ def radio_laps(gp: str, year: int = 2025, driver: Optional[str] = None):
         return {"drivers": []}
 
     drv_map = _driver_number_to_code(year)
-    transcripts = _get_radio_transcripts(year, slug)
+    radio_key, transcripts = _radio_transcript_lookup(year, slug)
 
     # Optionally filter by driver code
     if driver:
@@ -1677,8 +1684,8 @@ def radio_laps(gp: str, year: int = 2025, driver: Optional[str] = None):
         code = drv_map.get(int(drv_num), f"#{drv_num}")
         laps_data = []
         for _, row in grp.sort_values("lap_number").iterrows():
-            audio_key = str(row.get("audio_path", "")).replace("\\", "/")
-            tx = transcripts.get(audio_key, {})
+            audio_key = radio_key(row, year, slug)
+            tx = transcripts.get(audio_key, {}) if audio_key else {}
             laps_data.append(
                 {
                     "lap": int(row["lap_number"]),
@@ -1716,12 +1723,12 @@ def radio_transcript(gp: str, driver: str, lap: int, year: int = 2025):
     if rows.empty:
         raise HTTPException(404, detail=f"No radio for {driver} at lap {lap}")
 
-    transcripts = _get_radio_transcripts(year, slug)
+    radio_key, transcripts = _radio_transcript_lookup(year, slug)
 
     results = []
     for _, row in rows.iterrows():
-        audio_key = str(row.get("audio_path", "")).replace("\\", "/")
-        tx = transcripts.get(audio_key, {})
+        audio_key = radio_key(row, year, slug)
+        tx = transcripts.get(audio_key, {}) if audio_key else {}
         results.append(
             {
                 "driver": driver,

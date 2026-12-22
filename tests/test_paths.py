@@ -8,6 +8,7 @@ The bug these pin: a ``.git`` *file* (the submodule gitlink at
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 
 from backend.core import paths
 
@@ -46,6 +47,39 @@ def test_get_data_root_honors_env_override(tmp_path, monkeypatch):
     assert paths.get_data_root() == Path(str(tmp_path / "mydata"))
 
 
-def test_get_data_root_defaults_to_repo_data(monkeypatch):
+def test_standalone_data_root_defaults_to_checkout_data(monkeypatch):
+    monkeypatch.setitem(sys.modules, "src.f1_strat_manager.data_cache", None)
     monkeypatch.delenv("F1_STRAT_DATA_ROOT", raising=False)
     assert paths.get_data_root() == paths.get_repo_root() / "data"
+
+
+def test_standalone_installed_root_uses_user_cache(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "src.f1_strat_manager.data_cache", None)
+    monkeypatch.delenv("F1_STRAT_DATA_ROOT", raising=False)
+    monkeypatch.setattr(paths, "_find_git_root", lambda start: None)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = paths.get_data_root()
+    assert root == tmp_path / ".f1-strat" / "data"
+    assert root.is_dir()
+
+
+def test_standalone_relative_override_uses_working_directory(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "src.f1_strat_manager.data_cache", None)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("F1_STRAT_DATA_ROOT", "custom/../data")
+    root = paths.get_data_root()
+    assert root == tmp_path / "data"
+    assert root.is_dir()
+
+
+def test_mounted_data_root_matches_parent(monkeypatch, tmp_path):
+    import pytest
+
+    parent = pytest.importorskip("src.f1_strat_manager.data_cache")
+    monkeypatch.chdir(tmp_path)
+    for override in (None, "custom/../data", str(tmp_path / "absolute")):
+        if override is None:
+            monkeypatch.delenv("F1_STRAT_DATA_ROOT", raising=False)
+        else:
+            monkeypatch.setenv("F1_STRAT_DATA_ROOT", override)
+        assert paths.get_data_root() == parent.get_data_root()
