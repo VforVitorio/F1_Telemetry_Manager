@@ -266,10 +266,15 @@ def _compute_gap_consistency(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-# One entry per race, never invalidated: the featured parquet behind it is
-# static for the life of the process, the same assumption get_laps_df already
-# makes one layer down.
+# Warmup invalidates derived frames when it restores missing race data.
 _RACE_GAPS_CACHE: dict[tuple, pd.DataFrame] = {}
+
+
+def invalidate_race_frames(year: int) -> None:
+    """Drop the frames derived from the previous season parquet."""
+    for key in list(_RACE_GAPS_CACHE):
+        if key[0] == year:
+            _RACE_GAPS_CACHE.pop(key, None)
 
 
 def _race_frame_with_gaps(year: int, gp: str, race_laps: pd.DataFrame) -> pd.DataFrame:

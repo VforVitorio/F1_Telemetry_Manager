@@ -84,6 +84,7 @@ def _prepare_strategy(year: int, gp: str) -> WarmupResult:
     from src.f1_strat_manager.data_cache import ensure_strategy_data, race_folder
     from src.strategy.startup import prewarm_models
 
+    from backend.api.v1.endpoints.telemetry import invalidate_race_frames
     from backend.utils.laps_cache import get_laps_df
 
     race_folder_name = race_folder(year, gp)
@@ -100,14 +101,19 @@ def _prepare_strategy(year: int, gp: str) -> WarmupResult:
     if resolve_race_dir(year, gp) != race_dir.resolve():
         raise InvalidGPError("Prepared race directory does not match the replay directory")
     laps = get_laps_df(year)
-    if laps is not None and (
-        "Time_s" not in laps or laps.loc[laps["GP_Name"].eq(gp), "Time_s"].isna().all()
-    ):
-        # A previous request may have cached featured laps before this race's
-        # raw parquet was restored. Reload to recover session elapsed times.
+
+    def has_timing(frame):
+        return (
+            frame is not None
+            and "Time_s" in frame
+            and frame.loc[frame["GP_Name"].eq(gp), "Time_s"].notna().any()
+        )
+
+    if not has_timing(laps):
         laps = get_laps_df(year, refresh=True)
-    if laps is None or not laps["GP_Name"].eq(gp).any():
-        raise FileNotFoundError(f"No featured laps for {gp} {year}")
+        invalidate_race_frames(year)
+        if not has_timing(laps):
+            raise FileNotFoundError("Selected race has no usable session timing")
 
     logger.info("Loading local strategy models")
     prewarm_models("rich", warm_nlp=False)

@@ -114,7 +114,7 @@ def test_warmup_refreshes_featured_laps_after_raw_restore_without_audio(client, 
     startup = pytest.importorskip("src.strategy.startup")
     import pandas as pd
 
-    from backend.api.v1.endpoints import strategy
+    from backend.api.v1.endpoints import strategy, telemetry
     from backend.utils import laps_cache
 
     monkeypatch.setattr(laps_cache, "_cache", {})
@@ -126,6 +126,8 @@ def test_warmup_refreshes_featured_laps_after_raw_restore_without_audio(client, 
         {"GP_Name": ["Miami"], "Driver": ["NOR"], "LapNumber": [10], "TrackTemp": [40.0]}
     ).to_parquet(featured, index=False)
     assert "Time_s" not in laps_cache.get_laps_df()
+    monkeypatch.setattr(telemetry, "_RACE_GAPS_CACHE", {})
+    telemetry._race_frame_with_gaps(2025, "Miami", laps_cache.get_laps_df())
     assert strategy._get_race_laps_df(2025, "Miami") is None
 
     # Restore a real raw parquet at the calendar's Miami folder alias while
@@ -161,5 +163,12 @@ def test_warmup_refreshes_featured_laps_after_raw_restore_without_audio(client, 
     response = client.post(PATH, json={"gp": "Miami_Gardens"}, headers=HEADERS)
     assert response.status_code == 200
     assert response.json()["rcm_ready"] is False
-    assert laps_cache.get_laps_df()["Time_s"].tolist() == [930.0]
+    refreshed = telemetry._race_frame_with_gaps(2025, "Miami", laps_cache.get_laps_df())
+    assert refreshed["Time_s"].tolist() == [930.0]
     assert strategy._get_race_laps_df(2025, "Miami")["Time_s"].tolist() == [930.0]
+
+    # Removing the timing source must not produce another ready response.
+    (race / "laps.parquet").unlink()
+    laps_cache._cache.clear()
+    response = client.post(PATH, json={"gp": "Miami_Gardens"}, headers=HEADERS)
+    assert response.status_code == 503
