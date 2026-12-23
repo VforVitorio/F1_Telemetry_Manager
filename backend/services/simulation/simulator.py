@@ -789,9 +789,9 @@ def _simulate_race(config: SimConfig, provider: str | None) -> Generator[dict[st
     lap_end = config.lap_range[1] if config.lap_range else total_laps
 
     if not config.no_llm and os.getenv("F1_STRAT_COMPUTE_WARMUP") == "1":
-        from src.strategy.startup import prewarm_models
-
         try:
+            from src.strategy.startup import prewarm_models
+
             prewarm_models(config.profile, warm_nlp=False, compute=True)
         except Exception as exc:
             logger.warning("Compute warmup failed (%s), retrying on demand", type(exc).__name__)
