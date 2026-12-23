@@ -15,7 +15,7 @@ import logging
 import sys
 from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 import pandas as pd
 
@@ -1763,6 +1763,9 @@ class SimulateRequest(BaseModel):
     lap_range: Optional[tuple[int, int]] = None
     risk_tolerance: float = Field(0.5, ge=0.0, le=1.0)
     no_llm: bool = False
+    profile: Literal["rich", "fast"] = Field(
+        "rich", description="Online synthesis policy. no_llm overrides this selection."
+    )
     provider: Optional[str] = Field(
         None,
         pattern="^(lmstudio|openai)$",

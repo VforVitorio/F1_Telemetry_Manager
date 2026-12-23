@@ -21,12 +21,13 @@ instead of missing every one of them.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Generator, Optional
+from typing import TYPE_CHECKING, Any, Generator, Literal, Optional
 
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
@@ -36,7 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field
 # module is loaded standalone (smoke tests, MCP tools) without the FastAPI
 # startup path having injected ``_REPO_ROOT`` first.
 # ---------------------------------------------------------------------------
-from backend.core.config import resolve_simulation_provider
+from backend.core.config import ProviderConfigurationError, resolve_simulation_provider
 from backend.core.gp_paths import resolve_race_dir, validate_gp_name, validate_radio_paths
 from backend.core.paths import get_data_root, get_repo_root
 from backend.core.public_errors import INTERNAL_ERROR
@@ -89,6 +90,7 @@ class SimConfig:
     no_llm: bool = False
     provider: Optional[str] = None
     interval_s: float = 0.0
+    profile: Literal["rich", "fast"] = "rich"
 
 
 class StartEvent(BaseModel):
@@ -752,6 +754,11 @@ def _finalize_summary(
 def simulate_race(config: SimConfig) -> Generator[dict[str, Any], None, None]:
     """Validate the configured provider before returning the deferred event stream."""
     provider = resolve_simulation_provider(config.provider, no_llm=config.no_llm)
+    if not config.no_llm and config.profile == "fast":
+        from importlib.util import find_spec
+
+        if find_spec("src.strategy.inference.fast") is None:
+            raise ProviderConfigurationError("Update the strategy engine to enable fast inference.")
     return _simulate_race(config, provider)
 
 
@@ -780,6 +787,14 @@ def _simulate_race(config: SimConfig, provider: str | None) -> Generator[dict[st
     total_laps = engine.total_laps
     lap_start = config.lap_range[0] if config.lap_range else 1
     lap_end = config.lap_range[1] if config.lap_range else total_laps
+
+    if not config.no_llm and os.getenv("F1_STRAT_COMPUTE_WARMUP") == "1":
+        from src.strategy.startup import prewarm_models
+
+        try:
+            prewarm_models(config.profile, warm_nlp=False, compute=True)
+        except Exception as exc:
+            logger.warning("Compute warmup failed (%s), retrying on demand", type(exc).__name__)
 
     yield {
         "type": "start",
@@ -811,9 +826,7 @@ def _simulate_race(config: SimConfig, provider: str | None) -> Generator[dict[st
     rcm_runner, sc_tracker = _build_rcm_feed(config.year, config.gp, laps_df)
 
     # One DecisionMemory per race, same lifetime and shape as sc_tracker above.
-    # run_lap stays pure per lap (test_engine_no_llm.py depends on that), so the
-    # running memory of the orchestrator's own past calls is owned here and
-    # threaded in as a value rather than kept inside the engine.
+    # A new stream starts with empty history and no previous synthesis.
     decision_memory = DecisionMemory()
 
     for lap_state in engine.replay():
@@ -840,22 +853,12 @@ def _simulate_race(config: SimConfig, provider: str | None) -> Generator[dict[st
             if config.no_llm:
                 result = _run_no_llm_path(race_state, lap_state, laps_df)
             else:
-                # Route through the shared engine rather than calling the orchestrator
-                # directly. `rich` reproduces `run_strategy_orchestrator_from_state`
-                # byte for byte (parity-tested), so the returned StrategyRecommendation
-                # is unchanged and `_parse_lap_decision` needs no branch of its own --
-                # but the lap now gets `_scope_laps_to_gp` applied. `no_llm` defaults to
-                # False, so this is the DEFAULT path: until now it was the only surface
-                # still handing agents the whole season, letting the Zandvoort grid
-                # decide a race at Lusail (#463; #440 fixed only the no-LLM half).
-                # Read BEFORE the lap runs: this is the history the orchestrator is
-                # about to be shown, and it cannot be recovered afterwards because
-                # recording this lap's own call changes it.
+                # Capture history before the engine advances this simulation's cadence.
                 memory_block = decision_memory.block()
                 from src.strategy.inference.engine import run_lap
 
                 result, _agent_outputs, _timings = run_lap(
-                    race_state, laps_df, lap_state, profile="rich", memory=decision_memory
+                    race_state, laps_df, lap_state, profile=config.profile, memory=decision_memory
                 )
                 # Recorded from the StrategyRecommendation itself, not from the
                 # LapDecision built below: the DTO drops contingencies entirely and
@@ -863,7 +866,7 @@ def _simulate_race(config: SimConfig, provider: str | None) -> Generator[dict[st
                 # than N28, so a DTO-sourced record would mean something different
                 # than the same field on the no-llm branch (see DecisionMemory's
                 # docstring). The no-llm branch above never reaches this call, so
-                # memory only ever sees rich-profile laps.
+                # only online profiles record this history.
                 decision_memory.record(lap_num, result)
                 plan_changed = decision_memory.last_call_changed()
 

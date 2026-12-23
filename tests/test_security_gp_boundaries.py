@@ -360,6 +360,35 @@ def test_mounted_mcp_errors(mcp_path, mounted_client, monkeypatch, caplog):
     assert any(event["tool"] == "predict_pace" and event["outcome"] == "error" for event in events)
 
 
+def test_simulation_profile_selection(mounted_client, monkeypatch):
+    from importlib import util
+
+    seen = []
+
+    def observe(config, provider):
+        seen.append((config.profile, config.no_llm, provider))
+        return iter(())
+
+    monkeypatch.setenv("F1_LLM_PROVIDER", "lmstudio")
+    monkeypatch.setattr(simulator, "_simulate_race", observe)
+    url = "/api/v1/strategy/simulate"
+    args = {"gp": "Melbourne", "driver": "NOR", "team": "McLaren"}
+    assert mounted_client.post(url, json=dict(args, profile="turbo")).status_code == 422
+    assert mounted_client.post(url, json=args).status_code == 200
+    assert mounted_client.post(url, json=dict(args, profile="fast", no_llm=True)).status_code == 200
+    assert seen == [("rich", False, "lmstudio"), ("fast", True, None)]
+    original = util.find_spec
+    for available, status in ((False, 503), (True, 200)):
+        def find_engine(name, *args, **kwargs):
+            if name == "src.strategy.inference.fast":
+                return object() if available else None
+            return original(name, *args, **kwargs)
+
+        monkeypatch.setattr(util, "find_spec", find_engine)
+        assert mounted_client.post(url, json=dict(args, profile="fast")).status_code == status
+    assert seen[2:] == [("fast", False, "lmstudio")]
+
+
 def test_simulation_setup_failure_safe(mounted_client, monkeypatch, caplog):
     def fail(*args, **kwargs):
         raise FileNotFoundError(MARKER)
