@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState } from 'react'
+import { activePlanHost } from '@/lib/api/chatgptPlan'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { SseError } from '@/lib/api/sse'
 import {
   buildWireHistory,
@@ -10,7 +11,7 @@ import {
 import { useToast } from '@/components/Toast'
 import { isToolError } from './components/toolResultParsing'
 import { stageLabel, toolNameFromStage } from './stageLabels'
-import { useChatStore, type ChatMessage } from './store'
+import { verifyPlan, useChatStore, type ChatMessage } from './store'
 
 // The SSE-turn reducer. Split in two layers on purpose:
 //   - `applyStreamEvent` (+ `markStopped` / `isEmptyTurn`) is a PURE fold over
@@ -173,6 +174,14 @@ export function useChatStream(chatId: string | undefined): UseChatStreamResult {
   const assistantMessageIdRef = useRef<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const { toast } = useToast()
+  useEffect(
+    () => () => {
+      const controller = abortRef.current
+      abortRef.current = null
+      controller?.abort()
+    },
+    [],
+  )
 
   const appendMessage = useChatStore((s) => s.appendMessage)
   const updateStreaming = useChatStore((s) => s.updateStreaming)
@@ -229,10 +238,8 @@ export function useChatStream(chatId: string | undefined): UseChatStreamResult {
         turnRef.current = { ...turnRef.current, status: 'error' }
         commitAssistantDelta(EMPTY_STREAM_NOTICE)
       } else if (turnRef.current.status === 'streaming') {
-        // The server closed the stream without a `done` frame (proxy drop,
-        // backend crash after some tokens landed): the turn is over — never
-        // leave the composer stuck on a Stop button for a dead connection.
-        turnRef.current = { ...turnRef.current, status: 'done' }
+        turnRef.current = { ...turnRef.current, status: 'error', error: 'Incomplete response' }
+        commitAssistantDelta('\n\n_[Connection closed before the response finished]_')
       }
       setTurn(turnRef.current)
       abortRef.current = null
@@ -272,9 +279,35 @@ export function useChatStream(chatId: string | undefined): UseChatStreamResult {
         ...(image ? { image } : {}),
       }
 
-      sendChatTurn(body, { onEvent: handleEvent, signal: controller.signal })
-        .then(() => finishTurn(controller.signal.aborted))
+      async function run() {
+        const selection = activePlanHost ? await verifyPlan(controller.signal) : undefined
+        if (controller.signal.aborted) return
+        await sendChatTurn(body, {
+          selection,
+          onEvent(event) {
+            if (
+              abortRef.current !== controller ||
+              controller.signal.aborted ||
+              turnRef.current.status !== 'streaming'
+            )
+              return
+            handleEvent(event)
+            if (event.event === 'done' && event.error)
+              commitAssistantDelta('\n\n_[Response failed]_')
+          },
+          signal: controller.signal,
+        })
+      }
+      run()
+        .then(() => {
+          if (abortRef.current === controller) finishTurn(controller.signal.aborted)
+        })
         .catch((error: unknown) => {
+          if (abortRef.current !== controller) return
+          if (controller.signal.aborted) {
+            finishTurn(true)
+            return
+          }
           turnRef.current = { ...turnRef.current, status: 'error' }
           setTurn(turnRef.current)
           abortRef.current = null
@@ -290,7 +323,7 @@ export function useChatStream(chatId: string | undefined): UseChatStreamResult {
           })
         })
     },
-    [chatId, turn?.status, appendMessage, handleEvent, finishTurn, toast],
+    [chatId, turn?.status, appendMessage, handleEvent, finishTurn, commitAssistantDelta, toast],
   )
 
   const stop = useCallback(() => {

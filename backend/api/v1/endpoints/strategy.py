@@ -1768,7 +1768,7 @@ class SimulateRequest(BaseModel):
     )
     provider: Optional[str] = Field(
         None,
-        pattern="^(lmstudio|openai)$",
+        pattern="^(lmstudio|openai|chatgpt)$",
         description="Provider assertion for LLM runs. It must match the backend configuration.",
     )
     interval_s: float = Field(0.0, ge=0.0, le=10.0)

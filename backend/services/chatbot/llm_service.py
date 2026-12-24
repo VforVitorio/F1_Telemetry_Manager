@@ -1,5 +1,5 @@
 """
-LLM Service — Unified interface for LM Studio (local) and OpenAI (cloud).
+LLM Service — Chat interface for LM Studio, OpenAI API and native ChatGPT plan.
 
 Set F1_LLM_PROVIDER to lmstudio for the local server or openai for the cloud API.
 LLM_PROVIDER is a legacy chat alias when F1_LLM_PROVIDER is unset.
@@ -13,13 +13,14 @@ import json
 import logging
 import math
 import os
-from typing import Any, Dict, Generator, List, Optional
+from contextlib import closing
+from typing import Any, Callable, Dict, Generator, List, Optional
 
 import requests
 
 from backend.core.config import (
-    ProviderConfigurationError,
     STRATEGY_PROVIDER_GUIDANCE,
+    ProviderConfigurationError,
     configured_chat_provider,
     provider_api_urls,
 )
@@ -52,6 +53,8 @@ try:
     LLM_PROVIDER = configured_chat_provider()
 except ProviderConfigurationError:
     LLM_PROVIDER = None
+if LLM_PROVIDER == "chatgpt" and os.getenv("F1_CHATGPT_LOCAL") != "1":
+    LLM_PROVIDER = None
 
 # LM Studio (local)
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
@@ -61,7 +64,7 @@ OPENAI_DEFAULT_MODEL = os.getenv("OPENAI_CHAT_MODEL", "gpt-5.4-mini")
 # the backend's other provider settings. The provider is process-scoped.
 _is_openai = LLM_PROVIDER == "openai"
 COMPLETIONS_URL, MODELS_URL = (
-    provider_api_urls(LLM_PROVIDER) if LLM_PROVIDER is not None else (None, None)
+    provider_api_urls(LLM_PROVIDER) if LLM_PROVIDER in ("openai", "lmstudio") else (None, None)
 )
 # Every provider call gets a FINITE timeout so a hung backend (a stuck local
 # model, a dead socket) errors instead of freezing the server forever
@@ -111,6 +114,11 @@ class LLMServiceError(Exception):
     pass
 
 
+def uses_chatgpt_plan() -> bool:
+    """Return whether startup enabled the native chat plan provider."""
+    return LLM_PROVIDER == "chatgpt"
+
+
 def require_chat_provider() -> None:
     """Fail before any request or tool discovery if chat has no provider."""
     if LLM_PROVIDER is None:
@@ -127,6 +135,22 @@ def check_health() -> Dict[str, Any]:
     Raises:
         LLMServiceError: If LM Studio is not accessible
     """
+    if uses_chatgpt_plan():
+        from backend.services.chatbot.plan_chat import SETUP_REQUIRED, PlanChatTurn
+
+        try:
+            PlanChatTurn.open()
+        except LLMServiceError:
+            return {
+                "status": "unhealthy",
+                "lm_studio_reachable": False,
+                "message": SETUP_REQUIRED,
+            }
+        return {
+            "status": "healthy",
+            "lm_studio_reachable": False,
+            "message": "ChatGPT plan is configured locally.",
+        }
     if LLM_PROVIDER is None:
         return {
             "status": "unhealthy",
@@ -178,6 +202,10 @@ def get_available_models() -> List[str]:
         LLMServiceError: If unable to fetch models
     """
     require_chat_provider()
+    if uses_chatgpt_plan():
+        from backend.services.chatbot.plan_chat import PlanChatTurn
+
+        return [PlanChatTurn.open().chat.model]
     try:
         response = requests.get(MODELS_URL, headers=_headers(), timeout=5)
 
@@ -198,7 +226,7 @@ def get_available_models() -> List[str]:
 
 
 def send_message(
-    messages: List[Dict[str, str]],
+    messages: List[Dict[str, Any]],
     model: Optional[str] = None,
     temperature: float = 0.7,
     max_tokens: int = 1000,
@@ -235,6 +263,12 @@ def send_message(
         LLMServiceError: If the request fails.
     """
     require_chat_provider()
+    if uses_chatgpt_plan():
+        from backend.services.chatbot.plan_chat import PlanChatTurn, responses_tools
+
+        if tool_choice not in (None, "auto"):
+            raise LLMServiceError(PROVIDER_ERROR)
+        return PlanChatTurn.open().send(messages, responses_tools(tools) if tools else None)
     try:
         resolved_model = _default_model(model)
 
@@ -297,7 +331,7 @@ def send_message(
 
 
 def stream_message(
-    messages: List[Dict[str, str]],
+    messages: List[Dict[str, Any]],
     model: Optional[str] = None,
     temperature: float = 0.7,
     max_tokens: int = 1000,
@@ -318,6 +352,16 @@ def stream_message(
         LLMServiceError: If the request fails
     """
     require_chat_provider()
+    if uses_chatgpt_plan():
+        from backend.services.chatbot.plan_chat import PlanChatTurn, prepare_request
+
+        turn = PlanChatTurn.open()
+        instructions, items = prepare_request(messages)
+        with closing(turn.stream(instructions, items)) as events:
+            for event in events:
+                if isinstance(event, str):
+                    yield event
+        return
     try:
         resolved_model = _default_model(model)
 
@@ -450,7 +494,10 @@ def _session_context(context: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
-def _compress_chat_history(turns: List[Dict[str, str]]) -> Optional[str]:
+def _compress_chat_history(
+    turns: List[Dict[str, str]],
+    summarize: Callable[[list[dict]], dict] | None = None,
+) -> Optional[str]:
     """Summarize earlier turns with their roles intact and tool evidence kept out."""
     compression_messages = [
         {
@@ -469,12 +516,15 @@ def _compress_chat_history(turns: List[Dict[str, str]]) -> Optional[str]:
         },
     ]
     try:
-        response = send_message(
-            messages=compression_messages,
-            temperature=0.3,  # Lower temperature for factual summary
-            max_tokens=300,  # Keep summary short
-            stream=False,
-        )
+        if summarize is None:
+            response = send_message(
+                messages=compression_messages,
+                temperature=0.3,
+                max_tokens=300,
+                stream=False,
+            )
+        else:
+            response = summarize(compression_messages)
 
         choices = response.get("choices") or []
         if choices:
@@ -483,6 +533,8 @@ def _compress_chat_history(turns: List[Dict[str, str]]) -> Optional[str]:
                 logger.info("Compressed %s conversation turns into a summary", len(turns))
                 return text[:MAX_MESSAGE_CHARS]
     except Exception as exc:
+        if summarize is not None or uses_chatgpt_plan():
+            raise
         _log_provider_failure("history compression", exc)
     return None
 
@@ -493,6 +545,8 @@ def build_messages(
     system_prompt: Optional[str] = None,
     chat_history: Optional[List[Dict[str, Any]]] = None,
     context: Optional[Dict[str, Any]] = None,
+    *,
+    summarize: Callable[[list[dict]], dict] | None = None,
 ) -> List[Dict[str, Any]]:
     """
     Build the messages array for LM Studio API with smart history compression.
@@ -568,7 +622,7 @@ def build_messages(
     turns, tool_results = _read_history(chat_history or [])
     older_turns = turns[:-_RECENT_HISTORY_MESSAGES]
     if older_turns:
-        summary = _compress_chat_history(older_turns)
+        summary = _compress_chat_history(older_turns, summarize)
         if summary:
             messages.append(
                 {"role": "assistant", "content": f"Earlier conversation summary:\n{summary}"}

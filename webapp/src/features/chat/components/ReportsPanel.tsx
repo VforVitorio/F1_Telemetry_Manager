@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { activePlanHost } from '@/lib/api/chatgptPlan'
+import { useState, useRef, useEffect } from 'react'
 import { Download, FileText, Loader2 } from 'lucide-react'
 import { Button } from '@/components/Button'
 import { useToast } from '@/components/Toast'
 import { buildReportHistory, generateReport } from '@/lib/api/chat'
-import { useChatStore, type ChatReport, type ChatSession } from '../store'
+import { verifyPlan, useChatStore, type ChatReport, type ChatSession } from '../store'
 
 export interface ReportsPanelProps {
   activeChat?: ChatSession
@@ -45,14 +46,21 @@ export function ReportsPanel({ activeChat }: ReportsPanelProps) {
   const addReport = useChatStore((s) => s.addReport)
   const { toast } = useToast()
 
+  const pending = useRef<AbortController | null>(null)
+  useEffect(() => () => pending.current?.abort(), [])
   const canGenerate = Boolean(activeChat && activeChat.messages.length > 0) && !isGenerating
 
   async function handleGenerate() {
     if (!activeChat) return
+    const controller = new AbortController()
+    pending.current = controller
     setIsGenerating(true)
     try {
       const chatHistory = buildReportHistory(activeChat.messages)
-      const content = await generateReport({ chatHistory })
+      const selection = activePlanHost ? await verifyPlan(controller.signal) : undefined
+      if (controller.signal.aborted) return
+      const content = await generateReport({ chatHistory, selection, signal: controller.signal })
+      if (controller.signal.aborted) return
       const report: ChatReport = {
         id: crypto.randomUUID(),
         chatId: activeChat.id,
@@ -63,6 +71,7 @@ export function ReportsPanel({ activeChat }: ReportsPanelProps) {
       addReport(report)
       toast({ title: 'Report generated', description: `Saved "${report.title}".`, tone: 'success' })
     } catch (error) {
+      if (controller.signal.aborted) return
       toast({
         title: 'Report generation failed',
         description: error instanceof Error ? error.message : 'Could not reach the backend.',

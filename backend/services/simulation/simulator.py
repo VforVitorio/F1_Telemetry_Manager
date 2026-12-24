@@ -765,11 +765,10 @@ def simulate_race(config: SimConfig) -> Generator[dict[str, Any], None, None]:
 def _simulate_race(config: SimConfig, provider: str | None) -> Generator[dict[str, Any], None, None]:
     """Yield a ``start`` event, one ``lap`` per lap, and a closing ``summary``.
 
-    The generator is exception-safe at the lap level: a per-lap failure emits
-    an ``error`` event and the loop continues, so Arcade can keep animating
-    with a ``waiting`` state rather than tearing down the session. A failure
-    in setup (missing parquet, unreadable race dir) propagates instead \u2014 the
-    endpoint wraps those as a final ``error`` frame before closing.
+    A per-lap failure emits an ``error`` event. A terminal ChatGPT plan error
+    ends the lap loop and emits the summary for the run so far. Other lap
+    failures allow the simulation to continue. Setup failures propagate to the
+    endpoint, which emits a final ``error`` frame before closing.
     """
     race_dir = _resolve_race_dir(config.year, config.gp)
     config.gp = validate_gp_name(config.gp)
@@ -893,6 +892,11 @@ def _simulate_race(config: SimConfig, provider: str | None) -> Generator[dict[st
                 "type": "error",
                 "data": ErrorEvent(lap=lap_num, message=INTERNAL_ERROR).model_dump(),
             }
+            if provider == "chatgpt":
+                from src.agents.strategy_orchestrator import is_terminal_plan_error
+
+                if is_terminal_plan_error(exc):
+                    break
 
         if config.interval_s > 0:
             time.sleep(config.interval_s)

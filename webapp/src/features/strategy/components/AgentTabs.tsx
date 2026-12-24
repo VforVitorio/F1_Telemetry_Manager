@@ -25,6 +25,8 @@ import { useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { fetchPaceRange, fetchTireRange, type LapState } from '@/lib/api/strategy'
 import { queryKeys } from '@/lib/queryKeys'
+import { activePlanHost } from '@/lib/api/chatgptPlan'
+import { Button } from '@/components/Button'
 import { useAgent } from '../queries'
 import { Card } from '@/components/Card'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/Tabs'
@@ -201,6 +203,16 @@ function AgentTabSkeleton({ cards }: { cards: number }) {
   )
 }
 
+function AgentAction({ failed, onRun }: { failed: boolean; onRun: () => void }) {
+  return (
+    <div className="space-y-2">
+      {failed && <AgentUnavailable />}
+      <Button size="sm" onClick={onRun}>
+        Run agent
+      </Button>
+    </div>
+  )
+}
 function AgentUnavailable() {
   return <p className="text-sm text-fg-4">Agent unavailable.</p>
 }
@@ -259,6 +271,8 @@ function PaceTab({ lapState, enabled }: AgentTabPanelProps) {
     ...STATIC_RANGE_QUERY,
   })
 
+  if (activePlanHost && enabled && !query.data && !query.isFetching)
+    return <AgentAction failed={query.isError} onRun={() => void query.refetch()} />
   if (query.isError) return <AgentUnavailable />
   if (!query.data) return enabled ? <AgentTabSkeleton cards={3} /> : <AgentIdle />
 
@@ -325,6 +339,8 @@ function TyresTab({ lapState, enabled }: AgentTabPanelProps) {
     ...STATIC_RANGE_QUERY,
   })
 
+  if (activePlanHost && enabled && !query.data && !query.isFetching)
+    return <AgentAction failed={query.isError} onRun={() => void query.refetch()} />
   if (query.isError) return <AgentUnavailable />
   if (!query.data) return enabled ? <AgentTabSkeleton cards={2} /> : <AgentIdle />
 
@@ -376,6 +392,8 @@ function TyresTab({ lapState, enabled }: AgentTabPanelProps) {
 function SituationTab({ lapState, enabled }: AgentTabPanelProps) {
   const query = useAgent('situation', lapState, enabled)
 
+  if (activePlanHost && enabled && !query.data && !query.isFetching)
+    return <AgentAction failed={query.isError} onRun={() => void query.refetch()} />
   if (query.isError) return <AgentUnavailable />
   if (!query.data) return enabled ? <AgentTabSkeleton cards={2} /> : <AgentIdle />
 
@@ -427,6 +445,8 @@ function SituationTab({ lapState, enabled }: AgentTabPanelProps) {
 function PitTab({ lapState, enabled }: AgentTabPanelProps) {
   const query = useAgent('pit', lapState, enabled)
 
+  if (activePlanHost && enabled && !query.data && !query.isFetching)
+    return <AgentAction failed={query.isError} onRun={() => void query.refetch()} />
   if (query.isError) return <AgentUnavailable />
   if (!query.data) return enabled ? <AgentTabSkeleton cards={2} /> : <AgentIdle />
 

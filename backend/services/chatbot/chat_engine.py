@@ -37,23 +37,27 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import aclosing
 from typing import Any, AsyncGenerator, Callable, Generator
 
 from backend.core.config import ProviderConfigurationError, clamp_max_tokens
 from backend.core.public_errors import PROVIDER_ERROR, TOOL_ERROR
 from backend.models.tool_schemas import TOOL_DISPLAY_MAP, DisplayType, ToolName, is_tool_allowed
 from backend.services.chatbot.llm_service import (
+    LLMServiceError,
     bounded_tool_evidence,
     build_messages,
     require_chat_provider,
     send_message,
     stream_message,
+    uses_chatgpt_plan,
 )
 from backend.services.chatbot.mcp_bridge import (
     call_mcp_tool,
     coerce_tool_arguments,
     list_openai_tools,
 )
+from backend.services.chatbot.plan_chat import PlanChatTurn, prepare_request, responses_tools
 from backend.services.chatbot.stage_tracker import set_stage
 
 logger = logging.getLogger(__name__)
@@ -178,6 +182,14 @@ async def stream_response(
     # round-trips below reuse this clamped value.
     require_chat_provider()
     max_tokens = clamp_max_tokens(max_tokens)
+    if uses_chatgpt_plan():
+        async with aclosing(
+            _stream_plan_turn(text, request_id, image, chat_history, context, stream_tokens)
+        ) as events:
+            async for event in events:
+                yield event
+        return
+
     set_stage(request_id, "preparing_tools")
     yield ("stage", {"stage": "preparing_tools"})
     tools = await _safe_list_tools()
@@ -276,6 +288,99 @@ async def get_response(
 # ---------------------------------------------------------------------------
 # Internal helpers — streaming branches
 # ---------------------------------------------------------------------------
+
+
+async def _stream_plan_turn(
+    text: str,
+    request_id: str,
+    image: str | None,
+    chat_history: list[dict[str, Any]] | None,
+    context: dict[str, Any] | None,
+    stream_tokens: bool,
+) -> AsyncGenerator[tuple[str, dict[str, Any]], None]:
+    """Run one native plan turn, replaying only validated tool calls."""
+    try:
+        turn = PlanChatTurn.open()
+    except LLMServiceError as exc:
+        yield ("token", {"token": str(exc)})
+        yield ("done", {"error": PROVIDER_ERROR})
+        return
+
+    try:
+        set_stage(request_id, "preparing_tools")
+        yield ("stage", {"stage": "preparing_tools"})
+        tools = await _safe_list_tools()
+
+        set_stage(request_id, "model_choosing_tool")
+        yield ("stage", {"stage": "model_choosing_tool"})
+        messages = await asyncio.to_thread(
+            build_messages,
+            user_message=text,
+            image_base64=image,
+            system_prompt=_SYSTEM_PROMPT,
+            chat_history=chat_history,
+            context=context,
+            summarize=turn.send,
+        )
+        instructions, items = prepare_request(messages)
+
+        if tools:
+            # Wait for the terminal result before exposing text or dispatching a tool.
+            result = await asyncio.to_thread(turn.run, instructions, items, responses_tools(tools))
+            if not result.calls:
+                set_stage(request_id, "composing_response")
+                yield ("stage", {"stage": "composing_response"})
+                yield ("token", {"token": _strip_leaked_tool_call(result.text)})
+                yield ("done", {"llm_model": turn.chat.model, "tokens_used": None})
+                return
+
+            call = result.calls[0]
+            if not is_tool_allowed(call.name):
+                async for event in _stream_refused_tool(call.name, request_id):
+                    yield event
+                return
+
+            set_stage(request_id, f"calling_{call.name}")
+            yield ("stage", {"stage": f"calling_{call.name}"})
+            from src.f1_strat_manager.plan_selection import plan_scope
+
+            with plan_scope(turn.specialist):
+                tool_data, tool_error = await _safe_call_tool(
+                    call.name, call.arguments, request_id=request_id
+                )
+            tool_result = _build_tool_result_payload(call.name, tool_data, tool_error)
+            if tool_result is not None:
+                yield ("tool_result", {"tool_result": tool_result})
+
+            evidence, nudge = _summary_material(call.name, tool_data, tool_error)
+            items = [
+                *items,
+                *result.output,
+                {"type": "function_call_output", "call_id": call.call_id, "output": evidence},
+                {"role": "user", "content": nudge},
+            ]
+            stage = "summarizing_with_llm"
+        else:
+            stage = "composing_response"
+
+        set_stage(request_id, stage)
+        yield ("stage", {"stage": stage})
+        if stream_tokens:
+            iterator = turn.stream(instructions, items)
+            while True:
+                event = await asyncio.to_thread(next, iterator, _SYNC_STREAM_DONE)
+                if event is _SYNC_STREAM_DONE:
+                    break
+                if isinstance(event, str):
+                    yield ("token", {"token": event})
+        else:
+            result = await asyncio.to_thread(turn.run, instructions, items)
+            yield ("token", {"token": _strip_leaked_tool_call(result.text)})
+        yield ("done", {"llm_model": turn.chat.model, "tokens_used": None})
+    except LLMServiceError:
+        yield ("done", {"error": PROVIDER_ERROR})
+    finally:
+        turn.cancelled.set()
 
 
 async def _stream_plain_response(
@@ -671,43 +776,35 @@ def _build_summary_messages(
         "tool_calls": [{**tool_call, "id": call_id}],
     }
 
-    if tool_error:
-        payload_for_llm = {"error": tool_error}
-    else:
-        payload_for_llm = _trim_for_llm(tool_data)
-
+    evidence, nudge = _summary_material(tool_name, tool_data, tool_error)
     tool_message = {
         "role": "tool",
         "tool_call_id": call_id,
-        "content": bounded_tool_evidence(tool_name, payload_for_llm),
+        "content": evidence,
     }
-    messages = base_messages + [assistant_call, tool_message]
+    return base_messages + [assistant_call, tool_message, {"role": "user", "content": nudge}]
+
+
+def _summary_material(tool_name: str, tool_data: Any, tool_error: str | None) -> tuple[str, str]:
+    """Share the same bounded evidence and instructions across providers."""
     if tool_error:
-        messages.append(
-            {
-                "role": "user",
-                "content": (
-                    "The tool returned an error.  In ONE short paragraph (≤60 words), "
-                    "explain to me what went wrong and suggest one concrete fix — for "
-                    "example a different lap, driver, or Grand Prix.  Reply in my "
-                    "original language.  Do not repeat the raw error string."
-                ),
-            }
+        payload = {"error": tool_error}
+        nudge = (
+            "The tool returned an error.  In ONE short paragraph (≤60 words), "
+            "explain to me what went wrong and suggest one concrete fix — for "
+            "example a different lap, driver, or Grand Prix.  Reply in my "
+            "original language.  Do not repeat the raw error string."
         )
     else:
-        messages.append(
-            {
-                "role": "user",
-                "content": (
-                    "The tool's result is ALREADY shown to me as a card, chart, or "
-                    "table right above your reply, so do NOT restate the raw numbers "
-                    "or re-list the items — that would just duplicate what I can see.  "
-                    "In one or two short sentences, add the insight: what stands out "
-                    "and what it means for strategy.  Reply in my original language."
-                ),
-            }
+        payload = _trim_for_llm(tool_data)
+        nudge = (
+            "The tool's result is ALREADY shown to me as a card, chart, or "
+            "table right above your reply, so do NOT restate the raw numbers "
+            "or re-list the items — that would just duplicate what I can see.  "
+            "In one or two short sentences, add the insight: what stands out "
+            "and what it means for strategy.  Reply in my original language."
         )
-    return messages
+    return bounded_tool_evidence(tool_name, payload), nudge
 
 
 def _trim_for_llm(data: Any) -> Any:
