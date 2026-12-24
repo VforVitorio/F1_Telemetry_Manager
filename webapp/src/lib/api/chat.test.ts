@@ -26,6 +26,14 @@ function sseResponse(rawFrames: string): Response {
 
 afterEach(() => vi.unstubAllGlobals())
 
+const planSelection = {
+  connection_id: 'a'.repeat(64),
+  model: 'fast',
+  effort: 'low',
+  orchestrator_model: null,
+  orchestrator_effort: null,
+}
+
 describe('sendChatTurn', () => {
   it('parses a full tool-call turn into typed events, in order', async () => {
     const frames = [
@@ -76,10 +84,12 @@ describe('sendChatTurn', () => {
     const fetchMock = vi.fn().mockResolvedValue(sseResponse('event: done\ndata: {}\n\n'))
     vi.stubGlobal('fetch', fetchMock)
 
-    await sendChatTurn({ text: 'hi' }, { onEvent: () => {} })
+    await sendChatTurn({ text: 'hi' }, { onEvent: () => {}, selection: planSelection })
 
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
     const body = JSON.parse(init.body as string)
+    expect(new Headers(init.headers).has('X-StratLab-Account')).toBe(false)
+    expect(new Headers(init.headers).has('X-StratLab-Selection')).toBe(false)
     expect(body.stream_tokens).toBe(true)
   })
 
@@ -142,9 +152,11 @@ describe('report history', () => {
       },
     ])
 
-    expect(await generateReport({ chatHistory })).toBe('Report')
+    expect(await generateReport({ chatHistory, selection: planSelection })).toBe('Report')
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
     const body = JSON.parse(init.body as string)
+    expect(new Headers(init.headers).has('X-StratLab-Account')).toBe(false)
+    expect(new Headers(init.headers).has('X-StratLab-Selection')).toBe(false)
     expect(body.text).toContain('Markdown summary report')
     expect(body.text).not.toContain(passage)
     expect(body.chat_history).toEqual([

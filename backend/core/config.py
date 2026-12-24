@@ -13,7 +13,7 @@ load_dotenv(Path(__file__).resolve().parent.parent.parent / ".env", override=Tru
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:8501")
 
 
-_LLM_PROVIDERS = ("openai", "lmstudio")
+_LLM_PROVIDERS = ("openai", "lmstudio", "chatgpt")
 STRATEGY_PROVIDER_GUIDANCE = (
     "Set F1_LLM_PROVIDER=openai or F1_LLM_PROVIDER=lmstudio in the backend environment "
     "or .env file and restart the backend."
@@ -33,7 +33,7 @@ def configured_chat_provider() -> str:
     if "F1_LLM_PROVIDER" in os.environ:
         return configured_strategy_provider()
     legacy = os.getenv("LLM_PROVIDER")
-    if legacy is not None and legacy in _LLM_PROVIDERS:
+    if legacy in ("openai", "lmstudio"):
         return legacy
     raise ProviderConfigurationError(STRATEGY_PROVIDER_GUIDANCE)
 
@@ -41,6 +41,10 @@ def configured_chat_provider() -> str:
 def configured_strategy_provider() -> str:
     """Read the strategy provider; only ``F1_LLM_PROVIDER`` controls agents."""
     provider = os.getenv("F1_LLM_PROVIDER")
+    if provider == "chatgpt" and (
+        os.getenv("F1_CHATGPT_LOCAL") != "1" or compose_mode() or bind_host() != "127.0.0.1"
+    ):
+        raise ProviderConfigurationError("Use f1-webapp --provider chatgpt on the local host.")
     if provider is not None and provider in _LLM_PROVIDERS:
         return provider
     raise ProviderConfigurationError(STRATEGY_PROVIDER_GUIDANCE)
@@ -57,7 +61,7 @@ def resolve_simulation_provider(
     if no_llm:
         return None
     if requested is not None and requested not in _LLM_PROVIDERS:
-        raise ValueError("A simulation provider must be openai or lmstudio.")
+        raise ValueError("A simulation provider must be openai, lmstudio or chatgpt.")
     try:
         process_provider = configured_strategy_provider()
     except ProviderConfigurationError as exc:

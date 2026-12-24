@@ -4,12 +4,14 @@
 // content, stage ticker) is either store state or the stream hook's
 // ephemeral `turn`.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getRouteApi } from '@tanstack/react-router'
+import { activePlanHost, request, type Selection } from '@/lib/api/chatgptPlan'
+import { ChatGPTPlan } from './ChatGPTPlan'
 import { Header } from '@/app/Header'
 import { Pill } from '@/components/Pill'
 import { fromRaw, toRaw, type ChatSearch } from './search'
-import { useChatStore, chatList } from './store'
+import { useChatStore, chatList, changePlan } from './store'
 import { useChatHealth } from './queries'
 import { useChatStream } from './useChatStream'
 import { ChatSidebar } from './components/ChatSidebar'
@@ -26,6 +28,60 @@ const NO_MESSAGES: never[] = []
 const NEW_CHAT_SHORTCUT_KEY = 'o'
 
 export function ChatPage() {
+  const health = useChatHealth()
+  const [version, setVersion] = useState(0)
+  const selection = useChatStore((s) => s.selection)
+  const navigate = routeApi.useNavigate()
+  const revision = useRef(0)
+  const select = useCallback(
+    (next: Selection | null, saved = false) => {
+      revision.current++
+      if (!activePlanHost || !changePlan(next, saved)) return
+      const id = next ? useChatStore.getState().newChat() : undefined
+      void navigate({ search: (prev) => toRaw({ ...fromRaw(prev), c: id, ask: undefined }) })
+      setVersion((v) => v + 1)
+    },
+    [navigate],
+  )
+  useEffect(() => {
+    if (!activePlanHost) return
+    let live = true
+    const initial = revision.current
+    void request('status')
+      .then((result) => {
+        if (live && initial === revision.current) select(result.selection ?? null)
+      })
+      .catch(() => {
+        if (live && initial === revision.current) select(null)
+      })
+    return () => {
+      live = false
+    }
+  }, [select])
+  return (
+    <>
+      <Header title="Chat">
+        <ChatGPTPlan onSelection={select} />
+        {activePlanHost ? (
+          selection && <Pill tone="success">{selection.model}</Pill>
+        ) : health.data ? (
+          <Pill tone={health.data.lmStudioReachable ? 'success' : 'danger'}>
+            {health.data.lmStudioReachable ? 'LLM online' : 'LLM offline'}
+          </Pill>
+        ) : null}
+      </Header>
+      {activePlanHost && !selection ? (
+        <p className="m-auto p-6 text-sm text-fg-2">
+          Open ChatGPT plan to choose an account and model.
+        </p>
+      ) : (
+        <ChatWorkspace key={version} />
+      )}
+    </>
+  )
+}
+
+function ChatWorkspace() {
   const raw = routeApi.useSearch()
   const navigate = routeApi.useNavigate()
   const search = useMemo(() => fromRaw(raw), [raw])
@@ -72,8 +128,6 @@ export function ChatPage() {
   const { turn, turnChatId, isStreaming, send, stop } = useChatStream(activeChatId)
   const [draft, setDraft] = useState(() => search.ask ?? '')
   const [attachment, setAttachment] = useState<string | null>(null)
-
-  const health = useChatHealth()
 
   // ?ask= deep-link prefill: the lazy initializer above already seeded
   // `draft` from whatever `ask` was present on the FIRST render (no flash),
@@ -138,14 +192,6 @@ export function ChatPage() {
 
   return (
     <>
-      <Header title="Chat">
-        {health.data ? (
-          <Pill tone={health.data.lmStudioReachable ? 'success' : 'danger'}>
-            {health.data.lmStudioReachable ? 'LLM online' : 'LLM offline'}
-          </Pill>
-        ) : null}
-      </Header>
-
       <div className="flex min-h-0 flex-1">
         <ChatSidebar
           chats={chatsList}

@@ -39,6 +39,8 @@ docker compose up
 
 `docker compose up` publishes the backend on `127.0.0.1:8000` and the React web app on `127.0.0.1:8501` by default. The backend remains reachable by the web container over the private Compose network. Set `F1_PUBLISH_HOST=0.0.0.0` and configure `F1_API_KEY` only when direct network access to the API is required. The web app stays on loopback. The legacy Streamlit and voice surfaces are not part of `main`; their last complete submodule tree is preserved in this repository's `legacy_version` branch.
 
+For a ChatGPT subscription, use the parent F1 StratLab checkout and its [native web launcher](https://github.com/VforVitorio/F1-StratLab/blob/main/INSTALL.md#native-web-app-for-the-chatgpt-plan). Run `uv run --locked f1-webapp --provider chatgpt` from the parent after building the web app. Open [Chat](http://127.0.0.1:5188/chat) and choose **ChatGPT plan** to configure the account, models and reasoning shared with Arcade and CLI. Keep account credentials on the host.
+
 The submodule Compose file is intended to run from a parent F1 StratLab
 checkout. It mounts `../../src` and `../../data` from that checkout and reads
 `../../.env` for the LLM provider. From `src/telemetry`, run

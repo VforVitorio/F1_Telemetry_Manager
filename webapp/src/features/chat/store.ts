@@ -1,3 +1,4 @@
+import { activePlanHost, request, type Selection } from '@/lib/api/chatgptPlan'
 import { create } from 'zustand'
 import { persist, createJSONStorage } from 'zustand/middleware'
 import type { ToolResult } from '@/lib/api/chat'
@@ -71,6 +72,7 @@ export interface StreamingPatch {
 }
 
 interface ChatState {
+  selection?: Selection | null
   chats: Record<string, ChatSession>
   activeChatId?: string
   reports: ChatReport[]
@@ -166,7 +168,12 @@ export const useChatStore = create<ChatState>()(
       // attachment IS visible in the thread for the running session — only a
       // page reload loses it.
       // TODO: IndexedDB (idb-keyval) if image history must survive reloads.
-      storage: createJSONStorage(() => localStorage),
+      // Native account history lives only in this tab, never in the shared browser profile.
+      storage: createJSONStorage(() =>
+        activePlanHost
+          ? { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+          : localStorage,
+      ),
       partialize: (s) => ({
         chats: Object.fromEntries(
           Object.entries(s.chats).map(([id, chat]) => [id, withoutImages(chat)]),
@@ -205,4 +212,40 @@ function lastActivity(chat: ChatSession): number {
  *  selector returns a fresh array every call and loops the render. */
 export function chatList(chats: Record<string, ChatSession>): ChatSession[] {
   return Object.values(chats).sort((a, b) => lastActivity(b) - lastActivity(a))
+}
+
+function sameSelection(a: Selection | null | undefined, b: Selection | null | undefined) {
+  return (
+    a?.connection_id === b?.connection_id &&
+    a?.model === b?.model &&
+    a?.effort === b?.effort &&
+    a?.orchestrator_model === b?.orchestrator_model &&
+    a?.orchestrator_effort === b?.orchestrator_effort
+  )
+}
+
+export function changePlan(selection: Selection | null, saved = false) {
+  const state = useChatStore.getState()
+  const previous = state.selection
+  const switched = previous?.connection_id !== selection?.connection_id
+  if (!saved && previous !== undefined && sameSelection(previous, selection)) return false
+  useChatStore.setState({
+    selection,
+    ...(switched || !selection ? { chats: {}, reports: [], activeChatId: undefined } : {}),
+  })
+  return true
+}
+
+/** Check the tab's selection before sending and pin it through dispatch. */
+export async function verifyPlan(signal: AbortSignal) {
+  const expected = useChatStore.getState().selection
+  const status = await request('status')
+  if (
+    signal.aborted ||
+    !expected ||
+    expected !== useChatStore.getState().selection ||
+    !sameSelection(expected, status.selection)
+  )
+    throw new Error('Review your ChatGPT plan before sending.')
+  return expected
 }

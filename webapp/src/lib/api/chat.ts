@@ -12,6 +12,7 @@
 //   (reads history text, typed report evidence, and selected session context)
 
 import type { EventSourceMessage } from 'eventsource-parser'
+import { activePlanHost, type Selection } from './chatgptPlan'
 import { postStream } from './sse'
 
 export type DisplayType = 'metrics' | 'strategy_card' | 'table' | 'chart' | 'text'
@@ -79,10 +80,25 @@ export type ChatStreamEvent =
   | { event: 'token'; token: string }
   | { event: 'done'; llmModel?: string; tokensUsed?: number; error?: string }
 
+function selectionHeaders(selection?: Selection): Record<string, string> {
+  if (!activePlanHost || !selection) return {}
+  const { connection_id, model, effort, orchestrator_model, orchestrator_effort } = selection
+  return {
+    'X-StratLab-Account': connection_id,
+    'X-StratLab-Selection': JSON.stringify([
+      model,
+      effort,
+      orchestrator_model,
+      orchestrator_effort,
+    ]),
+  }
+}
+
 export interface ChatStreamHandlers {
   onEvent: (event: ChatStreamEvent) => void
   onError?: (error: unknown) => void
   signal?: AbortSignal
+  selection?: Selection
 }
 
 // ── Narrowing helpers ────────────────────────────────────────────────────────
@@ -171,7 +187,7 @@ function parseChatFrame(message: EventSourceMessage): ChatStreamEvent | null {
  */
 export async function sendChatTurn(
   body: ToolMessageRequestBody,
-  { onEvent, onError, signal }: ChatStreamHandlers,
+  { onEvent, onError, signal, selection }: ChatStreamHandlers,
 ): Promise<void> {
   const wireBody: ToolMessageRequestBody = { stream_tokens: true, ...body }
   return postStream('/api/v1/chat/tool-message-stream', wireBody, {
@@ -179,6 +195,7 @@ export async function sendChatTurn(
       const parsed = parseChatFrame(message)
       if (parsed) onEvent(parsed)
     },
+    headers: selectionHeaders(selection),
     onError,
     signal,
   })
@@ -267,6 +284,7 @@ export interface GenerateReportOptions {
   chatHistory: ReportHistoryEntry[]
   context?: ChatContextPayload
   signal?: AbortSignal
+  selection?: Selection
 }
 
 /** Parse `/chat/tool-message`'s JSON body, throwing a readable message on a
@@ -289,12 +307,13 @@ async function parseReportResponse(res: Response): Promise<string> {
  */
 export async function generateReport({
   chatHistory,
+  selection,
   context,
   signal,
 }: GenerateReportOptions): Promise<string> {
   const res = await fetch('/api/v1/chat/tool-message', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { ...selectionHeaders(selection), 'content-type': 'application/json' },
     body: JSON.stringify({
       text: REPORT_INSTRUCTION,
       chat_history: chatHistory,
