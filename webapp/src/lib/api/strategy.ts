@@ -45,7 +45,10 @@ export interface LapStateDriver {
   sector1_s: number
   sector2_s: number
   sector3_s: number
-  gap_ahead_s: number
+  /** Null = no car directly ahead to measure: leading, or the pos-1 car is
+   *  not classified this lap. 0 is a REAL measured side-by-side gap, and
+   *  keying anything off it branded 1,053 non-leading 2025 laps (#878). */
+  gap_ahead_s: number | null
 }
 
 /** A rival — timing-screen data only (mirrors a real pit wall). */
@@ -56,7 +59,14 @@ export interface LapStateRival {
   lap_time_s: number
   compound: string
   tyre_life: number
-  gap_ahead_s: number
+  /** Null = no car directly ahead to measure: leading, or the pos-1 car is
+   *  not classified this lap. 0 is a REAL measured side-by-side gap, and
+   *  keying anything off it branded 1,053 non-leading 2025 laps (#878). */
+  gap_ahead_s: number | null
+  /** On-track interval to OUR driver (rival elapsed time minus ours): sign
+   *  encodes ahead/behind, magnitude is the gap. Null when either car's elapsed
+   *  time is missing. Used to score a user-chosen rival against our car. */
+  interval_to_driver_s?: number | null
 }
 
 export interface Weather {
@@ -106,12 +116,24 @@ export interface TireResult {
 }
 
 export interface SituationResult {
-  overtake_prob: number
+  // Nullable, and the null is load-bearing: N11 was trained only on car pairs within
+  // 2.5s and N27 returns null beyond that rather than extrapolating, which is 43.1% of
+  // real position-adjacent pairs. null means "the model has no labelled example this far
+  // apart" — NOT zero, which is what the regulation asserts under a safety car
+  // (Art. 55.8). Rendering null as 0 tells the wall the opposite of the truth.
+  overtake_prob: number | null
   sc_prob_3lap: number
   threat_level: string
-  gap_ahead_s: number
+  /** Null = no car directly ahead to measure: leading, or the pos-1 car is
+   *  not classified this lap. 0 is a REAL measured side-by-side gap, and
+   *  keying anything off it branded 1,053 non-leading 2025 laps (#878). */
+  gap_ahead_s: number | null
   pace_delta_s: number
   reasoning: string
+  // Real safety-car / virtual-safety-car state the agent already returns; the
+  // Lab's SituationFacts strip surfaces them (both default to false if absent).
+  sc_currently_active: boolean
+  vsc_active: boolean
 }
 
 export interface PitResult {
@@ -139,12 +161,26 @@ export interface AgentResultMap {
 
 // ── Orchestrator v2 recommendation (POST /recommend) ────────────────────────
 
-/** One Monte-Carlo scored strategy candidate. */
+/**
+ * One Monte-Carlo strategy candidate.
+ *
+ * Every number is nullable because the projection engine refuses to score a
+ * candidate it cannot offer: an undercut with no reachable target, an overcut
+ * with nobody in the pit lane. Those arrive as `eligible: false` with null
+ * numbers, and consumers must render them as "not offered" rather than as a
+ * score — a null coerced to 0 would draw a real-looking bar for a strategy that
+ * does not exist. Payloads predating the projection carry numbers with no
+ * `eligible` flag, which reads as eligible.
+ */
 export interface ScenarioScore {
-  E: number
-  P10: number
-  P90: number
-  score: number
+  E: number | null
+  P10: number | null
+  P90: number | null
+  score: number | null
+  /** Absent on pre-projection payloads; treat a missing flag as eligible. */
+  eligible?: boolean
+  /** The car this candidate is aimed at, when it is aimed at one. */
+  target?: string | null
 }
 
 /** A conditional branch the LLM planned for upcoming laps (IF trigger → action). */
@@ -187,6 +223,10 @@ export interface RecommendRequest {
   gap_ahead_s?: number
   pace_delta_s?: number
   risk_tolerance?: number
+  /** Three-letter code of the user-chosen rival. When set, the backend measures
+   *  gap_ahead_s / pace_delta_s against this car instead of the positional car
+   *  ahead (#431). Omitted keeps the default behaviour. */
+  rival?: string
 }
 
 // ── Error type — carries HTTP status so the UI can branch (404/422/429/500) ──
@@ -237,11 +277,15 @@ async function parseOrThrow<T>(res: Response): Promise<T> {
   return body as T
 }
 
-async function getJson<T>(path: string, query: Record<string, string | number>): Promise<T> {
+async function getJson<T>(
+  path: string,
+  query: Record<string, string | number>,
+  signal?: AbortSignal,
+): Promise<T> {
   const params = new URLSearchParams(
     Object.entries(query).map(([k, v]) => [k, String(v)]),
   ).toString()
-  const res = await fetch(`${base()}/api/v1/strategy/${path}?${params}`)
+  const res = await fetch(`${base()}/api/v1/strategy/${path}?${params}`, { signal })
   return parseOrThrow<T>(res)
 }
 
@@ -287,36 +331,47 @@ export async function fetchLapState(
   driver: string,
   lap: number,
   year = YEAR,
+  signal?: AbortSignal,
 ): Promise<LapState> {
-  return getJson<LapState>('lap-state', { gp, driver, lap, year })
+  return getJson<LapState>('lap-state', { gp, driver, lap, year }, signal)
 }
 
 /** Run one sub-agent for a lap state (pure ML — no LLM, no rate limit). */
 export async function runAgent<A extends AgentName>(
   agent: A,
   lapState: LapState,
+  signal?: AbortSignal,
 ): Promise<AgentResultMap[A]> {
-  const data = await postJson<Envelope<AgentResultMap[A]>>(agent, { lap_state: lapState })
+  const data = await postJson<Envelope<AgentResultMap[A]>>(agent, { lap_state: lapState }, signal)
   return data.result
 }
 
 /**
  * Run the full N31 orchestrator (all sub-agents + 500-sample MC + LLM synthesis).
  * Rate-limited to 5/min on the backend → surfaces as a 429 StrategyApiError.
- * `gap_ahead_s` defaults to the driver's own gap (2.0 fallback, as Streamlit).
+ * `gap_ahead_s` is deliberately omitted: the backend derives it from the
+ * lap_state in this same body, which is strictly better information than a
+ * client echo. The old `|| 2.0` rewrote the leader's absent gap - and any
+ * genuinely measured 0.0 - into a fabricated 2.0 rival (#878).
+ *
+ * When `rival` is set (the car the user picked in the Strategy tab), the backend
+ * recomputes gap_ahead_s / pace_delta_s against that specific car, so the
+ * recommendation is framed around the duel the user asked about (#431). Without
+ * it the request behaves exactly as before.
  */
 export async function runRecommend(
   lapState: LapState,
   riskTolerance: number,
+  rival?: string,
   signal?: AbortSignal,
 ): Promise<StrategyRecommendation> {
   const body: RecommendRequest = {
     lap_state: lapState,
     gp_name: lapState.session_meta.gp_name,
     year: lapState.session_meta.year,
-    gap_ahead_s: lapState.driver.gap_ahead_s || 2.0,
     pace_delta_s: 0,
     risk_tolerance: riskTolerance,
+    rival,
   }
   const data = await postJson<Envelope<StrategyRecommendation>>('recommend', body, signal)
   return data.result
@@ -349,9 +404,10 @@ export async function fetchPaceRange(
   lapStart: number,
   lapEnd: number,
   year = YEAR,
+  signal?: AbortSignal,
 ): Promise<PaceRangePoint[]> {
   const body = { year, gp, driver, lap_start: lapStart, lap_end: lapEnd }
-  const data = await postJson<{ predictions?: PaceRangePoint[] }>('pace-range', body)
+  const data = await postJson<{ predictions?: PaceRangePoint[] }>('pace-range', body, signal)
   return data.predictions ?? []
 }
 
@@ -379,8 +435,9 @@ export async function fetchTireRange(
   lapStart: number,
   lapEnd: number,
   year = YEAR,
+  signal?: AbortSignal,
 ): Promise<TireRangePoint[]> {
   const body = { year, gp, driver, lap_start: lapStart, lap_end: lapEnd }
-  const data = await postJson<{ predictions?: TireRangePoint[] }>('tire-range', body)
+  const data = await postJson<{ predictions?: TireRangePoint[] }>('tire-range', body, signal)
   return data.predictions ?? []
 }

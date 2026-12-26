@@ -9,6 +9,7 @@
 //    (LLM synthesis), rate-limited (5/min), and must be cancellable, none of
 //    which fit a query. The page drives it and appends the result to the store.
 
+import { activePlanHost } from '@/lib/api/chatgptPlan'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { queryKeys } from '@/lib/queryKeys'
 import {
@@ -84,8 +85,9 @@ export function useAgent<A extends AgentName>(
           )
         : ['strategy', 'agent', agent, 'idle'],
     queryFn: (): Promise<AgentResultMap[A]> => runAgent(agent, lapState!),
-    enabled: enabled && lapState != null,
+    enabled: !activePlanHost && enabled && lapState != null,
     ...STATIC,
+    retry: activePlanHost ? false : STATIC.retry,
   })
 }
 
@@ -155,10 +157,11 @@ export interface RecommendData {
  */
 export function useRecommend() {
   return useMutation<RecommendData, Error, RecommendVars>({
+    retry: false,
     mutationFn: async ({ search, signal }) => {
       const lap = analysedLap(search)!
       const lapState = await fetchLapState(search.gp!, search.driver!, lap)
-      const result = await runRecommend(lapState, search.risk, signal)
+      const result = await runRecommend(lapState, search.risk, search.rival, signal)
       return { lapState, result }
     },
   })

@@ -5,49 +5,40 @@ services:
       dockerfile: backend/Dockerfile
     container_name: f1_backend
     ports:
-      - "8000:8000"
+      - "${F1_PUBLISH_HOST:-127.0.0.1}:8000:8000"
     env_file:
       - ../../.env
     environment:
       - F1_STRAT_DATA_ROOT=/app/data
       - LM_STUDIO_HOST=host.docker.internal
+      - F1_HOST=0.0.0.0
+      - F1_COMPOSE=true
+      - F1_PUBLISH_HOST=${F1_PUBLISH_HOST:-127.0.0.1}
+      - F1_API_KEY=${F1_API_KEY:-}
+      - F1_MCP_ENABLED=${F1_MCP_ENABLED:-false}
     volumes:
       - ./backend:/app/backend
       - ../../src:/app/src:ro
       - ../../data:/app/data:ro
+      - ../../data/cache/fastf1:/app/data/cache/fastf1:rw
       - ../../data/rag:/app/data/rag:rw
       - backend_cache:/root/.cache
     command: uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
     networks:
       - f1_network
 
-  frontend:
-    build:
-      context: .
-      dockerfile: frontend/Dockerfile
-    container_name: f1_frontend
-    ports:
-      - "8501:8501"
-    environment:
-      - BACKEND_URL=http://backend:8000
-    volumes:
-      - ./frontend:/app/frontend
-      - frontend_cache:/root/.cache
-    command: streamlit run frontend/app/main.py --server.port 8501 --server.address 0.0.0.0
-    depends_on:
-      - backend
-    networks:
-      - f1_network
-
-  # Migration epic #25 (strangler): the new React SPA runs beside Streamlit.
-  # Host :3000 during the migration; takes :8501 at cutover (#43).
+  # Cutover done (#43): the React SPA owns :8501 and the Streamlit service is
+  # gone from compose. The legacy Streamlit app was later removed from the repo
+  # entirely; it survives in git history and the parent's legacy_version branch.
   webapp:
     build:
       context: ./webapp
       dockerfile: Dockerfile
     container_name: f1_webapp
     ports:
-      - "3000:80"
+      - "127.0.0.1:8501:80"
+    environment:
+      F1_API_KEY: ${F1_API_KEY:-}
     depends_on:
       - backend
     networks:
@@ -59,4 +50,3 @@ networks:
 
 volumes:
   backend_cache:
-  frontend_cache:

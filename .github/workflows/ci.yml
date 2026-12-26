@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ["main", "feat/**", "fix/**", "docs/**", "chore/**", "ci/**"]
+    branches: ["main"]
   pull_request:
     branches: ["main", "dev", "testVictor", "testSanti"]
 
@@ -16,41 +16,93 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v7
         with:
-          python-version: "3.12"
-      - name: Install Ruff
-        run: pip install ruff
+          version: "0.9.13"
+          python-version: "3.11"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install CI tools
+        run: uv sync --frozen --only-group ci --no-install-project
       # Critical checks only (syntax errors + undefined names). Keeps CI green on the
       # existing codebase while catching real breakage; broadened once the SPA lands (see #25).
       - name: Ruff critical checks
-        run: ruff check --output-format=github --select=E9,F63,F7,F82 .
+        run: uv run --frozen --no-sync ruff check --output-format=github --select=E9,F63,F7,F82 .
 
   test:
     name: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v7
         with:
-          python-version: "3.12"
-      # deps-lite: the hermetic tests import only backend.models,
-      # backend.services.chatbot and the per-router endpoint modules, whose
-      # module-level imports are stdlib + requests + pydantic + fastapi
-      # (fastmcp is imported lazily, inside functions). fastapi + httpx back the
-      # FastAPI TestClient the contract/integration suite uses; httpx is
-      # starlette's test transport. Installing from pyproject.toml /
-      # requirements.txt would pull the heavy ML stack and the broken
-      # openai-whisper pin (#28) — deliberately avoided.
-      #
-      # The FakeOpenAI stub binds 127.0.0.1:1234; on the runner that port is
-      # free so the integration tests run. Locally, a dev's live LM Studio on
-      # :1234 makes them skip (never fail) — the documented MVP (Testing T-3,
-      # AUDIT_TESTING_QA §11); an env-configurable port is a separate enabler.
-      # python-dotenv is featherweight (pure-python) and is a module-level import
-      # of backend.core.config, which the security tests import; it does not pull
-      # the heavy ML stack, so it stays in the deps-lite set.
-      - name: Install test deps
-        run: pip install pytest pytest-asyncio requests pydantic fastapi httpx python-dotenv
+          version: "0.9.13"
+          python-version: "3.11"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      # The CI group keeps the hermetic tests lightweight while resolving every
+      # version from uv.lock. It deliberately excludes the full ML runtime.
+      - name: Install test dependencies
+        run: uv sync --frozen --only-group ci --no-install-project
       - name: Run unit tests
-        run: pytest tests/ -v
+        run: uv run --frozen --no-sync pytest tests/ -v
+
+  api-boundaries:
+    name: API boundaries (parent source)
+    runs-on: ubuntu-latest
+    env:
+      F1_PARENT_SOURCE: ${{ github.workspace }}/parent-source
+      F1_BOUNDARY_FULL: "1"
+      PYTHON_DOTENV_DISABLED: "1"
+      F1_LLM_PROVIDER: lmstudio
+      LLM_PROVIDER: lmstudio
+      OPENAI_API_KEY: ""
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check out the parent runtime source
+        uses: actions/checkout@v7
+        with:
+          repository: VforVitorio/F1-StratLab
+          ref: 5036a7659e93a47c3423af846cabe9d9a40b141e
+          path: parent-source
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.9.13"
+          python-version: "3.11"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install the locked backend runtime
+        run: uv sync --frozen --extra dev --no-install-project
+      - name: Exercise the mounted boundaries without skips
+        run: |
+          uv run --frozen --no-sync pytest -v --junitxml=boundary-results.xml \
+            tests/test_security_gp_boundaries.py \
+            tests/test_security_public_errors.py \
+            tests/test_route_gp_scoping_source.py \
+            tests/test_route_gp_scoping.py::test_scope_to_race_keeps_only_the_requested_gp_for_a_shared_driver_and_lap \
+            tests/test_route_gp_scoping.py::test_tire_range_returns_predictions_from_only_the_requested_gp \
+            tests/test_strategy_audit_fixes.py::test_get_lap_state_carries_the_mandatory_stop_flags_for_us_and_every_rival \
+            tests/test_race_data_gaps.py::test_lap_state_says_whether_each_rival_is_in_the_pit_lane \
+            tests/test_race_data_gaps.py::test_the_cached_race_frame_is_not_mutated_between_requests
+          uv run --frozen --no-sync python -c "import xml.etree.ElementTree as ET; suites = ET.parse('boundary-results.xml').getroot(); assert sum(int(s.get('skipped', 0)) for s in suites.iter('testsuite')) == 0"
+
+  pip-audit:
+    name: pip-audit (advisory)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.9.13"
+          python-version: "3.11"
+      - name: Export locked Python dependencies
+        run: |
+          uv export --frozen --no-emit-project --all-extras --no-hashes \
+            --no-emit-package torch --no-emit-package torchvision \
+            --format requirements-txt -o requirements.audit.txt
+      - name: Audit pinned Python dependencies
+        continue-on-error: true
+        run: uvx pip-audit@2.10.1 --disable-pip --no-deps -r requirements.audit.txt

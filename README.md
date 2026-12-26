@@ -2,11 +2,11 @@
 
 # F1 Telemetry Manager
 
-### *FastAPI backend and Streamlit post-race UI for F1 StratLab.*
+### *FastAPI backend and React web app (post-race UI) for F1 StratLab.*
 
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE) [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/FastAPI-0.109-teal)](https://fastapi.tiangolo.com/) [![Streamlit](https://img.shields.io/badge/Streamlit-1.37%2B-red)](https://streamlit.io/) [![FastMCP](https://img.shields.io/badge/FastMCP-3.x-purple)](https://github.com/jlowin/fastmcp) [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/VforVitorio/F1_Telemetry_Manager)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE) [![Python](https://img.shields.io/badge/python-3.11--3.12-blue)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/FastAPI-0.136-teal)](https://fastapi.tiangolo.com/) [![React](https://img.shields.io/badge/React-19-149eca)](https://react.dev/) [![Vite](https://img.shields.io/badge/Vite-7-646cff)](https://vite.dev/) [![FastMCP](https://img.shields.io/badge/FastMCP-3.x-purple)](https://github.com/jlowin/fastmcp) [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/VforVitorio/F1_Telemetry_Manager)
 
-[Parent project: F1 StratLab](https://github.com/VforVitorio/F1-StratLab) · [Architecture](docs/telemetry-architecture.md) · [Backend API reference](../../docs/backend-api.md) · [Changelog](docs/CHANGELOG.md)
+[Parent project: F1 StratLab](https://github.com/VforVitorio/F1-StratLab) · [Architecture](docs/telemetry-architecture.md) · [Backend API reference](../../docs/pages/backend-api.md) · [Changelog](docs/CHANGELOG.md)
 
 </div>
 
@@ -14,16 +14,18 @@
 
 ## What it is
 
-F1 Telemetry Manager is the post-race surface of [F1 StratLab](https://github.com/VforVitorio/F1-StratLab): a FastAPI backend that wraps the strategy agents (N25–N31) and the telemetry / comparison / circuit-domination services, and a Streamlit frontend that consumes them. It is vendored into F1 StratLab as a git submodule at [`src/telemetry/`](.) and shares the parent's data root, ML weights, and `.env`.
+F1 Telemetry Manager is the post-race surface of [F1 StratLab](https://github.com/VforVitorio/F1-StratLab): a FastAPI backend that wraps the strategy agents (N25–N31) and the telemetry / comparison / circuit-domination services, and a React web app (Vite + TypeScript + Tailwind + ECharts) that consumes them. It is vendored into F1 StratLab as a git submodule at [`src/telemetry/`](.) and shares the parent's data root, ML weights, and `.env`.
 
-The repo can also be cloned standalone if you only want the analytics dashboard, but the chat and strategy endpoints assume the F1 StratLab models live alongside.
+The backend can be tested standalone, but the chat and strategy endpoints
+assume the F1 StratLab source, data, and model files live alongside this
+submodule.
 
 ## Two surfaces
 
 | Surface | Entry point | What it does |
 | --- | --- | --- |
-| **FastAPI backend** | `uvicorn backend.main:app --port 8000` | REST endpoints for telemetry, comparison, circuit domination, strategy, chat and voice. Mounts a FastMCP server at `/mcp` exposing the strategy agents as tools. |
-| **Streamlit frontend** | `streamlit run frontend/app/main.py` | Post-race dashboard: telemetry charts, driver comparison, microsector analysis, chat with tool-calling, voice mode, downloads and reports. |
+| **FastAPI backend** | `uv run uvicorn backend.main:app --port 8000` | REST endpoints for telemetry, comparison, circuit domination, strategy and chat. Mounts a FastMCP server at `/mcp/` exposing the strategy agents as tools. |
+| **React web app** | `docker compose up` (service `webapp`) *or* `cd webapp && npm run dev` | Post-race SPA: telemetry dashboard, 60fps driver comparison, ML model lab, multi-agent strategy, race analysis, and a streaming AI chat that renders tool results (cards + ECharts) inline. Reports, sessions, image attach. |
 
 The chat pipeline runs in-process against the strategy agents through a tool-calling loop (OpenAI tool contract); the same tools are exposed externally over MCP, so Claude Desktop, Cursor or any MCP client can drive the agents directly.
 
@@ -33,80 +35,93 @@ From the F1 StratLab repo root (recommended):
 
 ```bash
 docker compose up
-# or
-f1-streamlit
 ```
 
-`f1-streamlit` is the convenience entry point installed by F1 StratLab; both routes bring the backend up on `:8000` and the frontend on `:8501`.
+`docker compose up` publishes the backend on `127.0.0.1:8000` and the React web app on `127.0.0.1:8501` by default. The backend remains reachable by the web container over the private Compose network. Set `F1_PUBLISH_HOST=0.0.0.0` and configure `F1_API_KEY` only when direct network access to the API is required. The web app stays on loopback. The legacy Streamlit and voice surfaces are not part of `main`; their last complete submodule tree is preserved in this repository's `legacy_version` branch.
 
-Standalone (from this directory):
+For a ChatGPT subscription, use the parent F1 StratLab checkout and its [native web launcher](https://github.com/VforVitorio/F1-StratLab/blob/main/INSTALL.md#native-web-app-for-the-chatgpt-plan). Run `uv run --locked f1-webapp --provider chatgpt` from the parent after building the web app. Open [Chat](http://127.0.0.1:5188/chat) and choose **ChatGPT plan** to configure the account, models and reasoning shared with Arcade and CLI. Keep account credentials on the host.
 
-```bash
-docker compose up
-```
+The submodule Compose file is intended to run from a parent F1 StratLab
+checkout. It mounts `../../src` and `../../data` from that checkout and reads
+`../../.env` for the LLM provider. From `src/telemetry`, run
+`docker compose --env-file ../../.env up` so Compose can read the publish host
+and API key without passing the full environment file into the web container.
+Both Compose files publish the API and web application on loopback by default.
+Set `F1_PUBLISH_HOST=0.0.0.0` and configure `F1_API_KEY` only when direct
+network access to the API is required. The web application remains local-only.
+The parent `docker-compose.yml` remains the canonical command.
 
-The compose file mounts `../../src` and `../../data` from the parent repo (read-only), and reads `../../.env` for the LLM provider. To run without F1 StratLab, point those volumes at your own data and set `OPENAI_API_KEY` (or `F1_LLM_PROVIDER=lmstudio` with LM Studio on `host.docker.internal:1234`).
+The external MCP endpoint is `http://localhost:8000/mcp/` when enabled. The
+slashless `/mcp` path redirects to it. The old `/mcp/mcp` path remains available
+for clients that already use it.
 
 Manual install for development:
 
 ```bash
-uv sync
-uvicorn backend.main:app --reload --port 8000          # terminal 1
-streamlit run frontend/app/main.py --server.port 8501  # terminal 2
+uv sync --frozen --extra dev
+uv run uvicorn backend.main:app --reload --port 8000   # terminal 1
+cd webapp && npm install && npm run dev                # terminal 2 (web app on :5173)
 ```
 
-Requires Python 3.11+. The voice pipeline pulls Whisper (`openai-whisper`) and `edge-tts`; first run downloads the Whisper medium weights.
+Requires Python 3.11 or 3.12.
 
 ## What the backend exposes
 
-All endpoints sit under `/api/v1`. The full reference lives at [`docs/backend-api.md`](../../docs/backend-api.md) in the parent repo; the short version:
+All endpoints sit under `/api/v1`. The full reference lives at [`docs/pages/backend-api.md`](../../docs/pages/backend-api.md) in the parent repo; the short version:
 
-- **`/telemetry`** — GPs, sessions, drivers, lap times, per-lap telemetry, aggregated data (FastF1).
-- **`/comparison/compare`** — two-driver fastest-lap comparison with synchronised delta.
-- **`/circuit-domination`** — microsector-level dominant-driver map.
-- **`/strategy`** — pace, tire degradation, situation, pit timing, radio NLP, FIA RAG and the orchestrated `recommend` endpoint that ties them together. Also drives the simulator (`/strategy/simulate`).
-- **`/chat`** — message, stream, tool-message and tool-message-stream. The tool-message endpoints implement the OpenAI tool-calling loop against the strategy MCP tools; `/stream` is the plain chat passthrough.
-- **`/voice`** — STT (Whisper), TTS (edge-tts) and the full STT → LLM → TTS pipeline.
-- **`/mcp`** — FastMCP Streamable-HTTP transport. External MCP clients connect here to call the strategy tools directly.
+- **`/telemetry`**: GPs, sessions, drivers, lap times, per-lap telemetry, aggregated data (FastF1).
+- **`/comparison/compare`**, two-driver fastest-lap comparison with synchronised delta.
+- **`/circuit-domination`**, microsector-level dominant-driver map.
+- **`/strategy`**, pace, tire degradation, situation, pit timing, radio NLP, FIA RAG and the orchestrated `recommend` endpoint that ties them together. Also drives the simulator (`/strategy/simulate`).
+- **`POST /strategy/warmup`** accepts a 2025 GP, such as `{"year": 2025, "gp": "Miami_Gardens"}`. It prepares replay data and loads the pace, situation, pit and tire models for this backend process. Check the backend logs for progress and the response for readiness, including the optional cached Race Control feed. The route uses shared API authentication and its own rate limit. Warmup uses local models and skips team-radio audio and transcription.
+- **Season-scoped regulation chat**, where `query_regulations` and `POST /api/v1/strategy/rag` accept an optional `year`. Omitting it keeps the historical unscoped lookup; supplying it selects the matching FIA rulebook.
+- **`/chat`**, message, stream, tool-message and tool-message-stream. The tool-message endpoints implement the OpenAI tool-calling loop against the strategy MCP tools; `/stream` is the plain chat passthrough.
+- **`/mcp/`**: FastMCP Streamable-HTTP transport. External MCP clients connect here to call the strategy tools directly.
+
+> The voice chat surface (STT → LLM → TTS) was retired in v2. It remains available in this repository's `legacy_version` branch. The current `main` surface is text chat plus the team-radio transcript pipeline; radio audio is not interactive voice chat.
+
+The backend and CLI use the parent package's data-root resolver. An explicit
+`F1_STRAT_DATA_ROOT` takes precedence. Relative paths resolve from the
+process's working directory. Without an override, use `data/` in a checkout
+or `~/.f1-strat/data` for an installed package. First-run downloads require a
+writable cache. The default read-only Compose data mount can warm an already
+populated cache.
 
 ## Project layout
 
-- [`backend/`](backend/) — FastAPI app
-  - [`api/v1/endpoints/`](backend/api/v1/endpoints/) — `telemetry`, `comparison`, `circuit_domination`, `strategy`, `chat`, `voice`
-  - [`services/`](backend/services/) — chatbot (chat engine, MCP bridge, stage tracker, LLM service), telemetry, simulation, voice
-  - [`mcp_tools.py`](backend/mcp_tools.py) — FastMCP server wrapping the N25–N31 agents
-- [`frontend/`](frontend/) — Streamlit app
-  - [`app/main.py`](frontend/app/main.py) — landing + dashboard
-  - [`pages/`](frontend/pages/) — Advanced, Compare, Downloads, Reports, Admin
-  - [`components/`](frontend/components/) — chatbot, telemetry and shared widgets
-- [`docs/`](docs/) — architecture, changelog, multimodal and MCP notes, import guide
-- [`tests/`](tests/) — pytest coverage for chat engine, MCP bridge, comparison and telemetry services
+- [`backend/`](backend/): FastAPI app
+  - [`api/v1/endpoints/`](backend/api/v1/endpoints/): `telemetry`, `comparison`, `circuit_domination`, `strategy`, `chat`
+  - [`services/`](backend/services/), chatbot (chat engine, MCP bridge, stage tracker, LLM service), telemetry, simulation
+  - [`mcp_tools.py`](backend/mcp_tools.py): FastMCP server wrapping the N25–N31 agents
+- [`webapp/`](webapp/): React web app (Vite + TypeScript + Tailwind + ECharts)
+- [`docs/`](docs/), architecture, changelog, multimodal and MCP notes
+- [`tests/`](tests/), pytest coverage for chat engine, MCP bridge, comparison and telemetry services
 
 ## Tech stack
 
-Backend: FastAPI 0.109, Pydantic 2.5, FastF1 3.4, FastMCP 3.x.
-Frontend: Streamlit 1.37+, Plotly 5.18, streamlit-shadcn-ui, hydralit-components, kaleido.
-AI / voice: OpenAI-compatible LLM (LM Studio local server or OpenAI API), openai-whisper (medium), edge-tts, pydub, soundfile.
+Backend: FastAPI 0.136, Pydantic 2.13, FastF1 3.4, FastMCP 3.2.
+Frontend (web app): React 19, Vite, TypeScript, Tailwind v4, ECharts, TanStack Router/Query, Zustand.
+AI: OpenAI-compatible LLM (LM Studio local server or OpenAI API).
 
-## Future direction — frontend migration (planned, priority #1)
+## Frontend migration, done (v2)
 
-The **backend stays FastAPI**, no question. The **Streamlit frontend is slated to be replaced by a modern web stack** — candidates: **React · Vite · Three.js · GSAP** (one or several together). The goal is to keep the current structure, menus and flows almost identical, but escape Streamlit's design constraints and gain speed/fluidity. This is marked as the **first future change** of this repository. Framework choice and migration plan are deferred — see the tracking issue.
+The **backend stays FastAPI**, no question, and the **Streamlit frontend has been replaced by a modern React web app** (Vite + TypeScript + Tailwind v4 + ECharts + TanStack Router/Query). It keeps the original structure, menus and flows, but escapes Streamlit's design constraints: instant client-side navigation, a 60fps canvas replay, a redesigned pit-wall aesthetic, and a chat that streams the LLM reply for real over SSE and renders each tool's output (cards + charts) inline. The web app is now the only post-race surface; the legacy Streamlit and voice implementations are preserved on the `legacy_version` branch of this repository.
 
 ## Related
 
 This repo is one piece of F1 StratLab:
 
-- [F1 StratLab](https://github.com/VforVitorio/F1-StratLab) — strategy engine, agents, CLI and Arcade live UI
-- F1 Telemetry Manager *(this repo)* — backend and post-race Streamlit, vendored as a submodule
-- [F1 AI Team Detection](https://github.com/VforVitorio/F1_AI_team_detection) — YOLOv12 team identification from race footage
-- [F1 Strategy Dataset](https://huggingface.co/datasets/VforVitorio/f1-strategy-dataset) — trained weights and processed race data
+- [F1 StratLab](https://github.com/VforVitorio/F1-StratLab), strategy engine, agents, CLI and Arcade live UI
+- F1 Telemetry Manager *(this repo)*, backend and post-race React web app, vendored as a submodule
+- [F1 AI Team Detection](https://github.com/VforVitorio/F1_AI_team_detection): YOLOv12 team identification from race footage
+- [F1 Strategy Dataset](https://huggingface.co/datasets/VforVitorio/f1-strategy-dataset), trained weights and processed race data
 
 ## About
 
 Originally built as a coursework project (Santiago Souto Ortega and Víctor Vega Sobral, fourth year, *Grado en Ingeniería de Sistemas Inteligentes*) and later refactored into the post-race surface of F1 StratLab. Pull requests and issues are welcome at [VforVitorio/F1_Telemetry_Manager](https://github.com/VforVitorio/F1_Telemetry_Manager).
 
-Licensed under the Apache License 2.0 — see [`LICENSE`](LICENSE).
+Licensed under the Apache License 2.0, see [`LICENSE`](LICENSE).
 
 ---
 
-> **Disclaimer — no copyright infringement intended.** Formula 1, F1 and related marks are trademarks of Formula One Licensing B.V. and are used here for reference only. Race data is sourced from public APIs (FastF1) and used strictly for educational and non-commercial purposes. This project is not affiliated with, endorsed by, or in any way officially connected to Formula 1, the FIA, or any F1 team.
+> **Disclaimer, no copyright infringement intended.** Formula 1, F1 and related marks are trademarks of Formula One Licensing B.V. and are used here for reference only. Race data is sourced from public APIs (FastF1) and used strictly for educational and non-commercial purposes. This project is not affiliated with, endorsed by, or in any way officially connected to Formula 1, the FIA, or any F1 team.

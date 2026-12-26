@@ -10,143 +10,96 @@ from typing import Dict, Optional
 
 import pandas as pd
 
+from backend.core.gp_paths import InvalidGPError, contained_data_path
 from backend.core.paths import get_data_root
 
 logger = logging.getLogger(__name__)
 
 _cache: Dict[int, pd.DataFrame] = {}
 
-# Columns N04 drops from the featured parquet that the agents were nonetheless trained
-# on, mapped to the name the training code expects.
-#
-# `Time` is the important one: N04's drop list calls it "already converted to *_s", but
-# no `Time_s` survives in the output, so the session-elapsed information is genuinely
-# gone — while N11 trained the overtake gap as `abs(row_x["Time_s"] - row_y["Time_s"])`.
-# Without it the agent falls back to a lap-time difference, so two cars 20 s apart but
-# lapping within 0.5 s of each other read as "in the DRS window" (#447).
-#
-# `PitInTime` is deliberately NOT restored here, even though the raw frame has it: a car
-# only carries a PitInTime on the lap it actually pits, and those are precisely the laps
-# N04's `IsAccurate` filter drops. Measured: 44/1067 raw Lusail laps have one, and 0% of
-# them survive into the featured frame — so a merge can only ever restore nulls. The SC
-# model's `active_pitstop_count` has to be derived from `Stint`/`TyreLife` resets instead;
-# tracked in #447 rather than faked with a column that is structurally always empty.
-_RAW_COLUMNS_TO_RESTORE: Dict[str, str] = {
-    "Time": "Time_s",          # timedelta -> seconds, matching the trained feature
-    "TrackStatus": "TrackStatus",
-}
-
-_JOIN_KEYS = ["GP_Name", "Driver", "LapNumber"]
-
-# Inverted from gp_slugs.FOLDER_ALIASES (which is keyed folder -> friendly) so the one
-# place that owns circuit renames stays the one place. Reversing at import keeps this
-# from becoming a second, drifting copy.
-try:
-    from src.f1_strat_manager.gp_slugs import FOLDER_ALIASES as _FOLDER_ALIASES
-
-    _FRIENDLY_TO_FOLDER: Dict[str, str] = {v: k for k, v in _FOLDER_ALIASES.items()}
-except Exception:  # pragma: no cover - the parent package is absent in some deploys
-    _FRIENDLY_TO_FOLDER = {"Miami": "Miami_Gardens"}
+# The featured parquet's missing columns are restored by the PARENT package, because the
+# parent owns the data layer and every consumer needs the same answer. This module used
+# to carry its own copy, which meant the backend was fixed and the CLI — `f1-sim`, the
+# TFG's PMV — read the parquet straight from disk and shipped the degraded overtake gap
+# on 100% of calls. One implementation, every consumer.
+from src.f1_strat_manager.laps_augment import augment_featured_laps  # noqa: E402
 
 
-def _raw_race_dir(year: int, gp_name: str):
-    """Raw per-race directory for a featured `GP_Name`.
-
-    Three forms have to be tried, and the third is not optional: the raw dirs mostly
-    match `GP_Name` exactly, the underscore variant covers the space-vs-underscore forms
-    FastF1 emits (`Marina Bay` -> `Marina_Bay`), and a small number of circuits were
-    simply renamed on disk (`Miami` -> `Miami_Gardens`). Skipping the rename cost Miami
-    its whole augmentation on the first pass — 3.8% of the season silently unfixed —
-    which is exactly the silent-miss class this epic is about. `FOLDER_ALIASES` in
-    `gp_slugs` already owns that mapping; it is keyed folder -> friendly, so invert it
-    rather than write a second copy.
-    """
-    base = get_data_root() / "raw" / str(year)
-    for candidate in (
-        base / gp_name,
-        base / gp_name.replace(" ", "_"),
-        base / _FRIENDLY_TO_FOLDER.get(gp_name, gp_name),
-    ):
-        if candidate.exists():
-            return candidate
-    return base / gp_name
-
-
-def _augment_from_raw(df: pd.DataFrame, year: int) -> pd.DataFrame:
-    """Restore `Time_s` / `TrackStatus` / `PitInTime` onto the featured frame.
-
-    --- WHERE TO CHANGE IF THE ARTEFACT CHANGES ---
-    This runs at LOAD time on purpose, not as a rewrite of the parquet. The featured
-    parquet is published on Hugging Face and pulled by `scripts/download_data.py`, so a
-    locally-patched file would be silently reverted by the next download; and its only
-    producer is a read-only notebook (N04). Merging here is immune to both: nothing to
-    re-upload, no divergence from the published dataset, and no fork of the pipeline.
-
-    The join is safe: `(GP_Name, Driver, LapNumber)` is unique in the featured frame and
-    every featured row is a subset of raw. A race whose raw parquet is absent is skipped
-    with a warning rather than failing the request — the agents' existing fallbacks then
-    behave exactly as they do today, which is the pre-#447 status quo, not a new failure.
-    """
-    if "GP_Name" not in df.columns:
-        return df
-
-    frames = []
-    missing: list[str] = []
-    for gp_name in df["GP_Name"].dropna().unique():
-        path = _raw_race_dir(year, str(gp_name)) / "laps.parquet"
-        if not path.exists():
-            missing.append(str(gp_name))
-            continue
-        raw = pd.read_parquet(path)
-        if not set(_RAW_COLUMNS_TO_RESTORE).issubset(raw.columns):
-            missing.append(str(gp_name))
-            continue
-        slice_ = raw[["Driver", "LapNumber", *_RAW_COLUMNS_TO_RESTORE]].copy()
-        slice_["GP_Name"] = gp_name
-        # `Time` is a session-elapsed timedelta; the models were trained on seconds.
-        slice_["Time"] = pd.to_timedelta(slice_["Time"]).dt.total_seconds()
-        frames.append(slice_.rename(columns=_RAW_COLUMNS_TO_RESTORE))
-
-    if missing:
-        logger.warning(
-            "Raw laps unavailable for %d GP(s) in %d: %s — their laps keep the "
-            "pre-#447 behaviour (overtake gap degrades to a lap-time delta)",
-            len(missing), year, sorted(missing),
-        )
-    if not frames:
-        return df
-
-    augmented = df.merge(pd.concat(frames, ignore_index=True), on=_JOIN_KEYS, how="left")
-    restored = augmented["Time_s"].notna().sum()
-    logger.info(
-        "Restored Time_s/TrackStatus/PitInTime onto %d/%d laps of %d from the raw "
-        "parquets (#447)", restored, len(augmented), year,
-    )
-    return augmented
-
-
-def get_laps_df(year: int = 2025) -> Optional[pd.DataFrame]:
-    """Load the featured parquet for *year*, augmented from raw, and cache it."""
-    if year in _cache:
+def get_laps_df(year: int = 2025, *, refresh: bool = False) -> Optional[pd.DataFrame]:
+    """Load and cache featured laps, refreshing after warmup adds raw replay data."""
+    if not refresh and year in _cache:
         return _cache[year]
-    path = get_data_root() / "processed" / f"laps_featured_{year}.parquet"
-    if not path.exists():
-        logger.warning("Featured parquet not found: %s", path)
+    try:
+        path = contained_data_path("processed", f"laps_featured_{year}.parquet")
+    except InvalidGPError:
+        logger.warning("Season Parquet path was rejected")
         return None
-    df = _augment_from_raw(pd.read_parquet(path), year)
+    if not path.exists():
+        logger.warning("Featured season Parquet is not available")
+        return None
+    df = augment_featured_laps(pd.read_parquet(path), year, data_root=get_data_root())
     _cache[year] = df
-    logger.info("Loaded laps_df %d: %d rows", year, len(df))
+    logger.info("Loaded featured season Parquet")
     return df
 
 
 def require_laps_df(year: int = 2025) -> pd.DataFrame:
-    """Like get_laps_df but raises HTTPException(503) if unavailable."""
+    """Like get_laps_df but raises HTTPException(503) if unavailable.
+
+    Returns the WHOLE SEASON. Anything that hands this to an agent must narrow it with
+    :func:`scope_to_race` first — see that function for what happens otherwise.
+    """
     from fastapi import HTTPException
 
     df = get_laps_df(year)
     if df is None:
         raise HTTPException(
             status_code=503,
-            detail=f"Featured parquet (data/processed/laps_featured_{year}.parquet) not available.",
+            detail=f"Featured race data for {year} is not available.",
         )
     return df
+
+
+def scope_to_race(
+    laps_df: pd.DataFrame, lap_state: dict, gp_name: Optional[str] = None
+) -> pd.DataFrame:
+    """Narrow a season frame to the one race a ``lap_state`` describes.
+
+    ``gp_name`` wins when given, which is what ``/recommend`` needs: its request carries an
+    explicit ``gp_name`` field and the old code read ``request.gp_name or session_meta``.
+    Dropping it here would silently ignore a documented input, and a caller that sends the
+    race in the field but not in the lap_state would get the whole season back — the very
+    bug this function exists to kill.
+
+    THE ONE PLACE THIS IS DONE, and that is the point. Every agent lookup that takes a
+    laps frame (``_get_lap_row``, ``_get_position_map``, ``_get_undercut_candidates``,
+    ``_get_driver_stint``, the SC and overtake feature builders) filters by Driver and
+    LapNumber but never by GP. Handed the whole season, they resolve to whichever race
+    sorts first in the file: measured on the augmented 2025 frame, ``(VER, lap 20)``
+    matches **21 rows across 21 Grands Prix** and every one of those lookups picks Austin.
+
+    So a Model Lab run for Qatar computed its gap, its DRS window and every N12/N14 feature
+    from Austin's telemetry, and the page rendered the answer as Qatar's.
+
+    This is the #429/#480 lesson, which had reached ``run_lap`` and ``/recommend`` and the
+    tyre-eval route — each with its own explanatory comment in this very repository — and
+    none of the five per-agent POST routes or the five MCP tools the chat calls. Ten sites,
+    one rule, so it lives here rather than being written an eleventh time.
+
+    Delegates to the parent's ``_scope_laps_to_gp``: it already resolves the four spellings
+    of a GP name and already falls back to the unscoped frame, loudly, rather than handing
+    an agent an empty one. Applying it twice is a no-op, so a caller that was already
+    scoped upstream loses nothing.
+    """
+    # From the LEAF module, never from `engine`: importing that one instantiates the radio
+    # agent's three transformer models, so the first scoped request used to pay 16.7 s and
+    # pull RoBERTa, the NER head, the RAG agent and the orchestrator into a worker that may
+    # never serve a radio call. `src/agents/__init__` is lazy for exactly that reason.
+    from src.strategy.inference.scoping import _scope_laps_to_gp
+
+    if gp_name:
+        lap_state = {
+            **(lap_state or {}),
+            "session_meta": {**((lap_state or {}).get("session_meta") or {}), "gp_name": gp_name},
+        }
+    return _scope_laps_to_gp(laps_df, lap_state)

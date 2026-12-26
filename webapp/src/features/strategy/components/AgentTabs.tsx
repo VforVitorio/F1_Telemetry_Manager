@@ -25,6 +25,8 @@ import { useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { fetchPaceRange, fetchTireRange, type LapState } from '@/lib/api/strategy'
 import { queryKeys } from '@/lib/queryKeys'
+import { activePlanHost } from '@/lib/api/chatgptPlan'
+import { Button } from '@/components/Button'
 import { useAgent } from '../queries'
 import { Card } from '@/components/Card'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/Tabs'
@@ -33,7 +35,8 @@ import { ConfidenceDial } from '@/components/ConfidenceDial'
 import { CompoundPill } from '@/components/CompoundPill'
 import { Pill } from '@/components/Pill'
 import { Skeleton } from '@/components/Skeleton'
-import { AgentModelChart, type AgentModelPoint } from './AgentModelChart'
+import { AgentModelChart, type AgentModelPoint } from '@/charts/AgentModelChart'
+import { RangeBar } from '@/components/RangeBar'
 
 // Historical/deterministic data: cache forever, one retry so a downed backend
 // fails fast instead of a multi-minute exponential backoff on slow calls.
@@ -129,49 +132,6 @@ function levelConfig(
 
 // ── Micro-charts (plain HTML/CSS — no chart lib for a handful of static shapes) ──
 
-interface RangeBarProps {
-  low: number | null | undefined
-  mid: number | null | undefined
-  high: number | null | undefined
-  format: (value: number) => string
-}
-
-/** Horizontal range indicator: a track from `low` to `high` with a marker dot
- *  at `mid` (a confidence interval, or a P05-P95 spread). Null-tolerant: any
- *  missing bound falls back to a short text note instead of a broken shape. */
-function RangeBar({ low, mid, high, format }: RangeBarProps) {
-  const isValid =
-    low != null &&
-    mid != null &&
-    high != null &&
-    !Number.isNaN(low) &&
-    !Number.isNaN(mid) &&
-    !Number.isNaN(high)
-  if (!isValid) return <p className="text-xs text-fg-4">Range unavailable</p>
-
-  const span = high - low
-  const rawPct = span > 0 ? ((mid - low) / span) * 100 : 50
-  const markerPct = Math.min(100, Math.max(0, rawPct))
-
-  return (
-    <div className="flex flex-col gap-1.5">
-      <div className="relative h-1.5 rounded-full bg-bg-5" aria-hidden="true">
-        <div className="absolute left-0 top-1/2 h-2 w-px -translate-y-1/2 bg-fg-4" />
-        <div className="absolute right-0 top-1/2 h-2 w-px -translate-y-1/2 bg-fg-4" />
-        <div
-          className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-purple-500"
-          style={{ left: `${markerPct}%`, top: '50%' }}
-        />
-      </div>
-      <div className="flex justify-between font-mono text-xs tabular-nums text-fg-4">
-        <span>{format(low)}</span>
-        <span className="text-fg-1">{format(mid)}</span>
-        <span>{format(high)}</span>
-      </div>
-    </div>
-  )
-}
-
 interface MiniBarItem {
   label: string
   value: number | null | undefined
@@ -243,6 +203,16 @@ function AgentTabSkeleton({ cards }: { cards: number }) {
   )
 }
 
+function AgentAction({ failed, onRun }: { failed: boolean; onRun: () => void }) {
+  return (
+    <div className="space-y-2">
+      {failed && <AgentUnavailable />}
+      <Button size="sm" onClick={onRun}>
+        Run agent
+      </Button>
+    </div>
+  )
+}
 function AgentUnavailable() {
   return <p className="text-sm text-fg-4">Agent unavailable.</p>
 }
@@ -301,6 +271,8 @@ function PaceTab({ lapState, enabled }: AgentTabPanelProps) {
     ...STATIC_RANGE_QUERY,
   })
 
+  if (activePlanHost && enabled && !query.data && !query.isFetching)
+    return <AgentAction failed={query.isError} onRun={() => void query.refetch()} />
   if (query.isError) return <AgentUnavailable />
   if (!query.data) return enabled ? <AgentTabSkeleton cards={3} /> : <AgentIdle />
 
@@ -367,6 +339,8 @@ function TyresTab({ lapState, enabled }: AgentTabPanelProps) {
     ...STATIC_RANGE_QUERY,
   })
 
+  if (activePlanHost && enabled && !query.data && !query.isFetching)
+    return <AgentAction failed={query.isError} onRun={() => void query.refetch()} />
   if (query.isError) return <AgentUnavailable />
   if (!query.data) return enabled ? <AgentTabSkeleton cards={2} /> : <AgentIdle />
 
@@ -418,6 +392,8 @@ function TyresTab({ lapState, enabled }: AgentTabPanelProps) {
 function SituationTab({ lapState, enabled }: AgentTabPanelProps) {
   const query = useAgent('situation', lapState, enabled)
 
+  if (activePlanHost && enabled && !query.data && !query.isFetching)
+    return <AgentAction failed={query.isError} onRun={() => void query.refetch()} />
   if (query.isError) return <AgentUnavailable />
   if (!query.data) return enabled ? <AgentTabSkeleton cards={2} /> : <AgentIdle />
 
@@ -431,10 +407,19 @@ function SituationTab({ lapState, enabled }: AgentTabPanelProps) {
       </Pill>
       <div className="flex flex-wrap gap-6">
         <div className="flex flex-col items-center gap-2">
-          <ConfidenceDial
-            value={situation.overtake_prob ?? 0}
-            note="Calibrated model probability"
-          />
+          {/* `?? 0` would draw an empty dial reading 0%, which is indistinguishable from
+              the model being certain there is no chance. null means the cars are farther
+              apart than anything N11 was trained on, so there is no dial to draw. */}
+          {situation.overtake_prob != null ? (
+            <ConfidenceDial value={situation.overtake_prob} note="Calibrated model probability" />
+          ) : (
+            <div
+              className="flex size-19 items-center justify-center rounded-full border border-dashed border-bd-2 text-[11px] text-fg-4"
+              title="The cars are farther apart than the overtake model's trained range, so it does not predict here"
+            >
+              n/a
+            </div>
+          )}
           <span className="text-[11px] text-fg-4">Overtake</span>
         </div>
         <div className="flex flex-col items-center gap-2">
@@ -460,6 +445,8 @@ function SituationTab({ lapState, enabled }: AgentTabPanelProps) {
 function PitTab({ lapState, enabled }: AgentTabPanelProps) {
   const query = useAgent('pit', lapState, enabled)
 
+  if (activePlanHost && enabled && !query.data && !query.isFetching)
+    return <AgentAction failed={query.isError} onRun={() => void query.refetch()} />
   if (query.isError) return <AgentUnavailable />
   if (!query.data) return enabled ? <AgentTabSkeleton cards={2} /> : <AgentIdle />
 

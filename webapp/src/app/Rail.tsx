@@ -213,12 +213,7 @@ export function Rail() {
           railCollapsed ? 'justify-center px-0' : 'px-4',
         )}
       >
-        <span
-          aria-hidden="true"
-          className="flex size-6 shrink-0 items-center justify-center rounded-md bg-[image:var(--grad-purple)] font-mono text-[10px] font-bold text-white"
-        >
-          F1
-        </span>
+        <img src="/favicon.png" alt="" aria-hidden="true" className="size-6 shrink-0 rounded-md" />
         <span
           className={cn(
             'truncate font-display text-[15px] font-semibold tracking-tight text-fg-1',
@@ -377,7 +372,7 @@ export function Rail() {
         )}
       >
         <span className={cn('font-mono text-[10px] text-fg-4', railCollapsed && 'hidden')}>
-          v0.9
+          v{__APP_VERSION__}
         </span>
         <Tooltip content={railCollapsed ? 'Expand navigation' : 'Collapse navigation'} side="right">
           <Button

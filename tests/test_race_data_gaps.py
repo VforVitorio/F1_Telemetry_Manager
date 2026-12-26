@@ -1,0 +1,151 @@
+"""A gap is a relation between cars, so it cannot be measured on one car (#193).
+
+``/telemetry/race-data`` applied the driver filter before computing gaps, which
+left a single-driver request diffing a frame containing only that driver: every
+``GapToCarAhead`` came back null. The fix computes over the whole field first,
+which also makes the result a pure function of ``(year, gp)`` and therefore
+cacheable — the consistency pass is a nested Python loop over every driver and
+every lap, and it was being paid on every request.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+# These exercise backend modules whose own imports reach into the parent F1-StratLab
+# checkout (``src.agents``). The submodule's CI clones this repository standalone, so
+# there is no ``src`` there and collection ERRORED, turning the test job red on every
+# pull request regardless of its contents. Skipping is the honest outcome: the code
+# under test genuinely needs the parent, and it is exercised there.
+pytest.importorskip(
+    "src.f1_strat_manager.laps_augment", reason="needs the parent F1-StratLab checkout"
+)
+
+# The lite CI installs neither numpy nor pandas, yet the endpoint below imports
+# both at module load time. Skip gracefully there rather than erroring during
+# collection, matching how the other dep-heavy suites behave.
+pytest.importorskip("numpy")
+pd = pytest.importorskip("pandas")
+
+from backend.api.v1.endpoints import telemetry  # noqa: E402
+from backend.api.v1.endpoints.strategy import get_lap_state  # noqa: E402
+from backend.api.v1.endpoints.telemetry import get_race_data  # noqa: E402
+from backend.utils import laps_cache  # noqa: E402
+from backend.utils.laps_cache import get_laps_df  # noqa: E402
+
+YEAR = 2025
+
+
+def _gp_with_gaps() -> str:
+    """A GP present in the featured parquet, or skip when data is absent."""
+    df = get_laps_df(YEAR)
+    if df is None:
+        pytest.skip(f"featured parquet for {YEAR} not available in this environment")
+    if "LapTime_s" not in df.columns or "Position" not in df.columns:
+        pytest.skip("featured parquet carries no lap times or positions here")
+    return str(df["GP_Name"].dropna().iloc[0])
+
+
+def _gaps_for(payload: dict, driver: str) -> list:
+    return [row.get("GapToCarAhead") for row in payload["race_data"] if row["Driver"] == driver]
+
+
+def test_a_driver_filtered_request_reports_the_same_gaps_as_the_full_field():
+    """The filter narrows which rows come back, never what the numbers mean."""
+    gp = _gp_with_gaps()
+    full = get_race_data(year=YEAR, gp=gp, driver=None)
+
+    drivers = [row["Driver"] for row in full["race_data"]]
+    assert drivers, f"no rows returned for {gp} {YEAR}"
+    driver = max(set(drivers), key=drivers.count)
+
+    filtered = get_race_data(year=YEAR, gp=gp, driver=driver)
+    assert _gaps_for(filtered, driver) == _gaps_for(full, driver)
+
+
+def test_a_single_driver_request_still_has_real_gaps():
+    """The regression itself: not merely equal to the full field, but populated.
+
+    Asserting equality alone would pass on a version that returned null in both
+    cases, which is exactly what a future refactor of _compute_gaps could
+    reintroduce.
+    """
+    gp = _gp_with_gaps()
+    full = get_race_data(year=YEAR, gp=gp, driver=None)
+    drivers = [row["Driver"] for row in full["race_data"]]
+    driver = max(set(drivers), key=drivers.count)
+
+    gaps = _gaps_for(get_race_data(year=YEAR, gp=gp, driver=driver), driver)
+    assert any(gap is not None for gap in gaps), (
+        f"every gap for {driver} at {gp} is null: the gaps are being computed after "
+        f"the driver filter, on a frame with no other car in it"
+    )
+
+
+def test_the_cached_race_frame_is_not_mutated_between_requests(monkeypatch):
+    """TyreAge belongs in the response, and must stay out of the shared frame."""
+    gp = "Austin"
+    frame = pd.DataFrame(
+        {
+            "GP_Name": [gp, gp],
+            "Driver": ["VER", "LEC"],
+            "LapNumber": [1, 1],
+            "Position": [1, 2],
+            "LapTime_s": [95.0, 96.0],
+            "TyreLife": [2, 3],
+        }
+    )
+    monkeypatch.setitem(laps_cache._cache, YEAR, frame)
+    # Use the real cache logic while isolating the synthetic race from other tests.
+    race_cache = {}
+    monkeypatch.setattr(telemetry, "_RACE_GAPS_CACHE", race_cache)
+    before = telemetry._race_frame_with_gaps(YEAR, gp, frame).copy(deep=True)
+
+    first = get_race_data(year=YEAR, gp=gp, driver=None)
+    second = get_race_data(year=YEAR, gp=gp, driver=None)
+
+    assert first == second
+    assert {row["Driver"]: row["TyreAge"] for row in first["race_data"]} == {"VER": 2, "LEC": 3}
+    pd.testing.assert_frame_equal(race_cache[(YEAR, gp)], before)
+
+
+# ---------------------------------------------------------------------------
+# An overcut needs to know who is in the pit lane
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("raw_fallback", [True, False], ids=["raw-pit-lap", "featured"])
+def test_lap_state_says_whether_each_rival_is_in_the_pit_lane(raw_fallback, tmp_path, monkeypatch):
+    """Raw laps distinguish pitting from staying out. Featured laps lack that field."""
+    gp = "Austin"
+    frame = pd.DataFrame(
+        {
+            "Driver": ["VER", "LEC", "NOR"],
+            "LapNumber": [3, 3, 3],
+            "Position": [1, 2, 3],
+            "LapTime_s": [95.0, 115.0, 96.0],
+            "Time_s": [285.0, 305.0, 288.0],
+            "GP_Name": [gp] * 3,
+        }
+    )
+    monkeypatch.setenv("F1_STRAT_DATA_ROOT", str(tmp_path))
+    monkeypatch.setitem(laps_cache._cache, YEAR, frame.iloc[:0] if raw_fallback else frame)
+    if raw_fallback:
+        race_dir = tmp_path / "raw" / str(YEAR) / gp
+        race_dir.mkdir(parents=True)
+        raw = frame.assign(
+            LapTime=pd.to_timedelta(frame["LapTime_s"], unit="s"),
+            Time=pd.to_timedelta(frame["Time_s"], unit="s"),
+            Sector1Time=pd.Timedelta(seconds=30),
+            Sector2Time=pd.Timedelta(seconds=35),
+            Sector3Time=pd.Timedelta(seconds=30),
+            PitInTime=pd.to_timedelta([None, 305, None], unit="s"),
+        ).drop(columns=["LapTime_s", "Time_s", "GP_Name"])
+        raw.to_parquet(race_dir / "laps.parquet")
+
+    state = get_lap_state(gp=gp, driver="VER", lap=3, year=YEAR)
+
+    rivals = {rival["driver"]: rival["is_pitting"] for rival in state["rivals"]}
+    assert rivals.keys() == {"LEC", "NOR"}
+    assert rivals["LEC"] is (True if raw_fallback else None)
+    assert rivals["NOR"] is (False if raw_fallback else None)

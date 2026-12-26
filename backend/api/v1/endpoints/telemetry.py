@@ -1,7 +1,9 @@
+import logging
 from typing import Optional
 
 import numpy as np
 import pandas as pd
+from backend.services.telemetry.session_cache import prewarm_session
 from backend.services.telemetry.telemetry_service import (
     get_available_drivers,
     get_available_gps,
@@ -10,9 +12,11 @@ from backend.services.telemetry.telemetry_service import (
     get_lap_times,
     get_telemetry_data_from_db,
 )
-from backend.services.telemetry.session_cache import prewarm_session
 from backend.utils.laps_cache import get_laps_df
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+from src.f1_strat_manager.gp_slugs import resolve_gp_key
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/telemetry", tags=["telemetry"])
 
@@ -167,15 +171,39 @@ def get_lap_telemetry_endpoint(
 
 
 def _compute_gaps(df: pd.DataFrame) -> pd.DataFrame:
-    """Compute GapToCarAhead / GapToCarBehind from cumulative lap times.
+    """Compute GapToCarAhead / GapToCarBehind from session elapsed time.
 
-    For each lap, drivers are sorted by Position.  The cumulative sum of
-    LapTime_s per driver approximates session elapsed time (the real Time
-    column is dropped in N04).  The difference between adjacent positions
-    gives the inter-car gap in seconds.
+    For each lap, drivers are sorted by Position and the difference between adjacent
+    positions gives the inter-car gap in seconds.
+
+    Reads `Time_s`, the session elapsed time. This used to cumsum `LapTime_s` per driver
+    and its docstring justified that with "the real Time column is dropped in N04" — true
+    when written, false since the loader restores it from the raw parquets (#447).
+
+    The sum is not an approximation, it is wrong: the featured frame drops each driver's
+    SC, pit and out laps, so a per-driver cumsum is short by exactly the laps that driver
+    lost, and every driver loses a different set. Measured on Lusail 2024 across 656
+    position-adjacent pairs: mean gap **69.583 s** against a truth of **3.290 s**, 63.7%
+    of pairs wrong by more than a second, worst case TSU on lap 56 shipped as **402.282 s**
+    where the real gap was **2.966 s**.
+
+    This is the same fault #437 fixed in `/lap-state`, in a second endpoint that was never
+    switched over — the fifth instance of "a datum was restored and one consumer kept
+    reconstructing it".
+
+    Falls back to the old sum, loudly, if `Time_s` is absent: that means the raw
+    augmentation failed, and the caller should know the gaps are degraded rather than
+    trust them.
     """
     df = df.sort_values(["Driver", "LapNumber"])
-    df["_cum_time"] = df.groupby("Driver")["LapTime_s"].cumsum()
+    if "Time_s" in df.columns:
+        df["_cum_time"] = df["Time_s"]
+    else:
+        logger.warning(
+            "Time_s absent from the laps frame: falling back to cumulative LapTime_s "
+            "sums, which understate gaps wherever laps were dropped (#447)"
+        )
+        df["_cum_time"] = df.groupby("Driver")["LapTime_s"].cumsum()
 
     parts = []
     for _, lap_df in df.groupby("LapNumber"):
@@ -238,6 +266,40 @@ def _compute_gap_consistency(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+# Warmup invalidates derived frames when it restores missing race data.
+_RACE_GAPS_CACHE: dict[tuple, pd.DataFrame] = {}
+
+
+def invalidate_race_frames(year: int) -> None:
+    """Drop the frames derived from the previous season parquet."""
+    for key in list(_RACE_GAPS_CACHE):
+        if key[0] == year:
+            _RACE_GAPS_CACHE.pop(key, None)
+
+
+def _race_frame_with_gaps(year: int, gp: str, race_laps: pd.DataFrame) -> pd.DataFrame:
+    """The whole field's laps for one race, with the inter-driver gap columns.
+
+    Computed over every car on track, because that is the only frame in which
+    "the gap to the car ahead" means anything. Returned unfiltered so callers
+    can narrow it afterwards without changing what the numbers describe.
+
+    Frames returned from here are shared, so a caller that intends to mutate
+    one must copy it first.
+    """
+    key = (year, gp)
+    if key in _RACE_GAPS_CACHE:
+        return _RACE_GAPS_CACHE[key]
+
+    frame = race_laps.copy()
+    if "LapTime_s" in frame.columns and "Position" in frame.columns:
+        frame = _compute_gaps(frame)
+        frame = _compute_gap_consistency(frame)
+
+    _RACE_GAPS_CACHE[key] = frame
+    return frame
+
+
 _RACE_DATA_COLS = [
     "Driver", "DriverNumber", "LapNumber", "Stint", "SpeedI1", "SpeedI2",
     "SpeedFL", "SpeedST", "Compound", "TyreLife", "FreshTyre", "Team",
@@ -273,11 +335,21 @@ def get_race_data(
     if df is None:
         raise HTTPException(404, detail=f"No parquet data for {year}")
 
-    mask = df["GP_Name"] == gp
+    # The parameter's own description promises the country form is accepted; without a
+    # resolution step that was only true for the names the parquet already stores, so
+    # 'Miami Gardens' 404'd on a season whose data is there under 'Miami'.
+    mask = df["GP_Name"] == resolve_gp_key(set(df["GP_Name"].dropna().astype(str)), gp)
     if not mask.any():
         raise HTTPException(404, detail=f"GP '{gp}' not found in {year} data")
 
-    subset = df[mask].copy()
+    # Gaps first, driver filter second, and the order is not cosmetic. A gap is
+    # a relation between cars, so computing it after the filter left a
+    # single-driver request with nothing to measure against: every
+    # GapToCarAhead came back null. Doing it on the whole field also makes the
+    # result a pure function of (year, gp), which is what lets it be cached
+    # instead of recomputed on every request — the consistency pass is a nested
+    # Python loop over every driver and lap.
+    subset = _race_frame_with_gaps(year, gp, df[mask])
 
     if driver:
         codes = [d.strip() for d in driver.split(",")]
@@ -285,10 +357,7 @@ def get_race_data(
         if subset.empty:
             raise HTTPException(404, detail=f"Driver(s) {codes} not found in {gp} {year}")
 
-    # Compute inter-driver gap columns from cumulative lap times
-    if "LapTime_s" in subset.columns and "Position" in subset.columns:
-        subset = _compute_gaps(subset)
-        subset = _compute_gap_consistency(subset)
+    subset = subset.copy()
 
     # Add TyreAge alias expected by tire charts
     subset["TyreAge"] = subset["TyreLife"]

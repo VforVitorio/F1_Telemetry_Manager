@@ -13,19 +13,35 @@ telemetry backend is started.
 import json
 import logging
 import sys
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from collections.abc import Callable
+from pathlib import Path, PureWindowsPath
+from typing import Any, Dict, List, Literal, Optional
 
 import pandas as pd
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
 
 # ---------------------------------------------------------------------------
 # Repo-root injection — `src/agents/` must be importable from here
 # ---------------------------------------------------------------------------
+from backend.core.config import (
+    ProviderConfigurationError,
+    ProviderConflictError,
+    configured_strategy_provider,
+    resolve_simulation_provider,
+)
+from backend.core.gp_paths import (
+    InvalidGPError,
+    contained_data_path,
+    resolve_race_dir,
+    resolve_radio_slug,
+    validate_gp_name,
+    validate_radio_paths,
+)
 from backend.core.paths import get_data_root, get_repo_root
+from backend.core.public_errors import INTERNAL_ERROR
 from backend.core.rate_limit import rate_limit
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 _REPO_ROOT = get_repo_root()
 if str(_REPO_ROOT) not in sys.path:
@@ -33,7 +49,49 @@ if str(_REPO_ROOT) not in sys.path:
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/strategy", tags=["strategy"])
+
+async def _validate_gp_boundary(request: Request) -> None:
+    """Reject GP paths before route dependencies load data or invoke agents."""
+    payload = {}
+    if request.method == "POST":
+        try:
+            payload = await request.json()
+        except json.JSONDecodeError:
+            return  # FastAPI retains its normal malformed-body validation.
+    if not isinstance(payload, dict):
+        return
+    lap_state = payload.get("lap_state") or {}
+    session_meta = lap_state.get("session_meta") if isinstance(lap_state, dict) else {}
+    session_meta = session_meta if isinstance(session_meta, dict) else {}
+    gps = (
+        request.query_params.get("gp"),
+        payload.get("gp"),
+        payload.get("gp_name"),
+        session_meta.get("gp_name"),
+    )
+    supplied_gps = [gp for gp in gps if gp is not None and gp != ""]
+    if not supplied_gps:
+        return
+    try:
+        year = int(request.query_params.get("year", payload.get("year", 2025)))
+        for gp in supplied_gps:
+            resolve_race_dir(year, gp)
+            validate_radio_paths(year, gp)
+    except (InvalidGPError, TypeError, ValueError) as exc:
+        raise HTTPException(400, detail="Unknown GP or unavailable race path.") from exc
+
+
+router = APIRouter(
+    prefix="/strategy", tags=["strategy"], dependencies=[Depends(_validate_gp_boundary)]
+)
+
+
+def _require_strategy_provider() -> None:
+    """Reject LLM-backed strategy requests before loading data or agents."""
+    try:
+        configured_strategy_provider()
+    except ProviderConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -89,9 +147,15 @@ class PaceRangeRequest(BaseModel):
 
 
 class RagRequest(BaseModel):
-    """Request body for the /rag regulation-lookup endpoint."""
+    """Request body for the /rag regulation-lookup endpoint.
+
+    ``year=None`` preserves the historical unscoped chat behaviour. A supplied
+    season is forwarded to the RAG agent so both retrieval sites use the same
+    regulation edition.
+    """
 
     question: str
+    year: Optional[int] = None
 
 
 class RecommendRequest(BaseModel):
@@ -106,11 +170,19 @@ class RecommendRequest(BaseModel):
     lap_state: Dict[str, Any]
     gp_name: str = ""
     year: int = 2025
-    gap_ahead_s: float = 2.0
+    # None = "derive it from the lap_state in this same body", which the
+    # canonical builder does - strictly better information than a client
+    # echo. Widening a REQUEST field is non-breaking: a client that sends a
+    # number keeps byte-identical behaviour (#878).
+    gap_ahead_s: Optional[float] = None
     pace_delta_s: float = 0.0
     risk_tolerance: float = 0.5
     radio_msgs: Optional[List[Dict[str, Any]]] = None
     rcm_events: Optional[List[Dict[str, Any]]] = None
+    # Three-letter code of the rival the user selected in the Strategy tab. When
+    # set, build_race_state measures gap_ahead_s / pace_delta_s against this car
+    # instead of the positional car ahead (#431). None keeps current behaviour.
+    rival: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -145,10 +217,30 @@ class TireResult(BaseModel):
 class SituationResult(BaseModel):
     """N27 Race Situation Agent output."""
 
-    overtake_prob: float
+    # Nullable because N11 has a domain and N27 now says so: the model was trained only on
+    # pairs within 2.5 s and returns None beyond it, which is 43.1% of real
+    # position-adjacent pairs in 2025.
+    #
+    # This class is NOT wired as a response_model anywhere — every route in this file
+    # declares `StrategyResponse`, whose `result` is a bare `Dict[str, Any]` — so nothing
+    # here validates a payload today and the old `float` was never producing a 500. What
+    # it does is DOCUMENT the shape, and `webapp/src/lib/api/strategy.ts` mirrors it by
+    # hand. Left declaring a non-nullable float, it would have gone on describing a
+    # contract the producer no longer honours, and the first route to adopt it as a real
+    # response_model would then 500 on 43% of laps.
+    #
+    # null is NOT zero here. Zero is what the regulation asserts under a Safety Car
+    # (Art. 55.8); null is "the model has no labelled example this far apart".
+    overtake_prob: Optional[float]
     sc_prob_3lap: float
     threat_level: str
-    gap_ahead_s: float = 0.0
+    # None = no pair was scored (leading / no classified car ahead / the tool
+    # was never called), the absence semantics `overtake_prob` above already
+    # carries. 0.0 stays exactly what the agent OBSERVED, a genuinely
+    # side-by-side pair: substituting a number for either case invents a
+    # measurement. This IS the `float | None` migration #633 deferred and
+    # nothing then tracked - both trackers were closed - landing via #878.
+    gap_ahead_s: Optional[float] = None
     pace_delta_s: float = 0.0
     reasoning: str = ""
 
@@ -209,12 +301,13 @@ class StrategyError(BaseModel):
 
 def _agent_error(agent: str, exc: Exception, status: int = 500) -> HTTPException:
     """Build a structured error response."""
+    logger.error("%s failed (%s)", agent, type(exc).__name__)
     return HTTPException(
         status_code=status,
         detail=StrategyError(
-            error=type(exc).__name__,
+            error="invalid_request" if status in (400, 422) else "internal_error",
             agent=agent,
-            detail=str(exc),
+            detail="Invalid strategy input." if status in (400, 422) else INTERNAL_ERROR,
         ).model_dump(),
     )
 
@@ -225,7 +318,10 @@ def _agent_error(agent: str, exc: Exception, status: int = 500) -> HTTPException
 
 from backend.utils.laps_cache import get_laps_df  # noqa: E402
 from backend.utils.laps_cache import require_laps_df as _require_laps_df  # noqa: E402
+from backend.utils.laps_cache import scope_to_race as _scope_to_race  # noqa: E402
 from backend.utils.serialization import agent_output_to_dict as _to_dict  # noqa: E402
+
+from src.f1_strat_manager.gp_slugs import resolve_gp_key as _resolve_gp_key  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Helper GET endpoints — parquet metadata for frontend selectors
@@ -280,25 +376,12 @@ def lap_range(gp: str, driver: str, year: int = 2025):
 # it through the SAME builder — the returned lap_state is byte-identical in
 # shape to the featured path.
 
-_RACE_LAPS_CACHE: Dict[tuple, Optional[pd.DataFrame]] = {}
+_RACE_LAPS_CACHE: Dict[tuple, pd.DataFrame] = {}
 
 
 def _resolve_race_dir(year: int, gp: str) -> Path:
-    """Map a featured GP_Name to its data/raw/<year>/<location> folder.
-
-    Mirrors the arcade's resolver: GP_TO_LOCATION covers the country->circuit
-    aliases (Qatar->Lusail, Miami->Miami_Gardens); the underscore variant covers
-    the FastF1 space-vs-underscore mismatch (Las Vegas->Las_Vegas). Falls back to
-    the primary candidate so the caller's "not found" message stays clean.
-    """
-    from src.arcade.config import GP_TO_LOCATION
-
-    base = _REPO_ROOT / "data" / "raw" / str(year)
-    folder = GP_TO_LOCATION.get(gp, gp)
-    candidate = base / folder
-    if candidate.exists():
-        return candidate
-    return base / folder.replace(" ", "_")
+    """Resolve the allowlisted raw race folder under the configured data root."""
+    return resolve_race_dir(year, gp)
 
 
 def _get_race_laps_df(year: int, gp: str) -> Optional[pd.DataFrame]:
@@ -310,18 +393,26 @@ def _get_race_laps_df(year: int, gp: str) -> Optional[pd.DataFrame]:
     pre-computes, so a raw row is interchangeable with a featured row in the
     lap_state builder.
     """
-    key = (year, gp)
+    race_dir = _resolve_race_dir(year, gp)
+    key = (year, gp, race_dir)
     if key in _RACE_LAPS_CACHE:
         return _RACE_LAPS_CACHE[key]
 
-    path = _resolve_race_dir(year, gp) / "laps.parquet"
+    path = race_dir / "laps.parquet"
     if not path.exists():
-        logger.warning("Raw race parquet not found: %s", path)
-        _RACE_LAPS_CACHE[key] = None
+        logger.warning("Raw race Parquet is unavailable")
         return None
 
     df = pd.read_parquet(path)
     df["LapTime_s"] = pd.to_timedelta(df["LapTime"]).dt.total_seconds()
+    # Session elapsed time, and it is load-bearing: this raw frame exists to serve the
+    # SC / pit / out laps the featured parquet drops, and those are exactly the laps a
+    # cumulative LapTime_s sum gets wrong. Without Time_s here, _elapsed_times_at_lap
+    # falls back to that sum and any driver with an earlier NaN lap has it silently
+    # skipped: at Lusail lap 20 OCO reads as 126.751 s AHEAD of the leader when the
+    # truth is 33.950 s BEHIND, because OCO's lap 9 has no LapTime. #447 restores this
+    # column onto the FEATURED frame; the fallback frame needs its own line (#437).
+    df["Time_s"] = pd.to_timedelta(df["Time"]).dt.total_seconds()
     for src_col, dst_col in (
         ("Sector1Time", "Sector1_s"),
         ("Sector2Time", "Sector2_s"),
@@ -331,8 +422,74 @@ def _get_race_laps_df(year: int, gp: str) -> Optional[pd.DataFrame]:
     df["GP_Name"] = gp
 
     _RACE_LAPS_CACHE[key] = df
-    logger.info("Loaded raw race laps %s %d: %d rows", gp, year, len(df))
+    logger.info("Loaded raw race laps")
     return df
+
+
+def _safe(val):
+    """Convert numpy types to Python native; NaN -> 0.
+
+    Only for fields where 0 is a legitimate stand-in for "no reading" and is
+    never confused with a real, distinct value or used as a lookup key. See
+    `_safe_none` below for the fields where that confusion is exactly the bug.
+    """
+    if pd.isna(val):
+        return 0
+    try:
+        return val.item()
+    except AttributeError:
+        return val
+
+
+def _int_or_none(val):
+    """An integer car number, or None when the reading is genuinely absent.
+
+    The `_safe`/`_safe_none` split answers "may this become 0?"; this answers
+    "and what type is it when it does not?". Both frames this module reads carry
+    DriverNumber differently -- the featured parquet as int32, the raw per-race
+    fallback as dtype=object holding strings ('1', '10') -- so the coercion has
+    to survive the None branch rather than being dropped with it.
+    """
+    if pd.isna(val):
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_none(val):
+    """Convert numpy types to Python native; NaN -> None.
+
+    Mirrors the reference contract in `src/simulation/race_state_manager.py`:
+    an absent reading stays absent instead of becoming a searchable sentinel.
+    Used for TyreLife, weather (AirTemp/TrackTemp/Humidity), SpeedST, and the
+    driver's own Position -- fields where 0 is already a real, distinct value
+    (a fresh tyre has TyreLife=0; the race leader has Position=1), so coercing
+    an absent reading to 0 collides with a genuine reading downstream (a
+    car-ahead lookup keyed on `position == 0`, the #428/#430 bug class) (#465).
+    """
+    if pd.isna(val):
+        return None
+    try:
+        return val.item()
+    except AttributeError:
+        return val
+
+
+def _stint_flags_for(gp_df: pd.DataFrame, driver: str, lap: int) -> dict:
+    """One driver's Art. 30.5(m) flags as of ``lap``, from the shared implementation.
+
+    A wrapper and nothing more, deliberately. The stint arithmetic lives in
+    ``src/simulation/stint_history.py`` and both this endpoint and the replay
+    engine call it, so the two cannot answer the question differently.
+
+    ``gp_df`` must already be GP-scoped, which it is by the time the caller has
+    a lap row: a season-wide frame would blend a driver's stints across races.
+    """
+    from src.simulation.stint_history import stint_history_flags
+
+    return stint_history_flags(gp_df, driver, lap)
 
 
 @router.get("/lap-state")
@@ -342,13 +499,26 @@ def get_lap_state(
     lap: int,
     year: int = 2025,
 ):
-    """Build the canonical lap_state dict for one (gp, driver, lap).
+    """Build a lap_state dict for one (gp, driver, lap), agent-ready either way.
 
     Reads the featured parquet first; when that lap was dropped from it
     (Safety Car / pit / out lap), falls back to the raw per-race parquet so any
-    lap is runnable, exactly like the arcade replay. The returned structure
-    matches RaceStateManager.get_lap_state() either way, so it can be passed
-    directly to any agent endpoint.
+    lap is runnable, exactly like the arcade replay. Both paths return the same
+    shape, and any agent endpoint accepts it.
+
+    It is NOT field-identical to RaceStateManager.get_lap_state(), and this
+    docstring used to claim it was. Measured on Lusail 2025 lap 30, the manager
+    additionally emits gap_to_leader_s / track_status / is_in_lap / is_out_lap
+    on the driver and gap_to_leader_s / speed_st / stint on each rival, while
+    this producer adds driver_number and gap_ahead_s to both; weather.rainfall
+    is coerced to int here and left None there when the reading is absent.
+
+    The distinction matters because a key this producer omits is not read as
+    "unknown" downstream, it is read as its falsy default. That is how
+    is_pitting went missing here and made OVERCUT permanently ineligible on
+    this path while every other surface could reach it. Before adding a
+    consumer, check the field against both producers rather than assuming
+    parity.
     """
     from fastapi import HTTPException as _HTTPExc
 
@@ -358,8 +528,14 @@ def get_lap_state(
             return None
         return frame[(frame["Driver"] == driver) & (frame["LapNumber"] == lap)]
 
+    try:
+        gp = validate_gp_name(gp)
+        _resolve_race_dir(year, gp)
+        validate_radio_paths(year, gp)
+    except InvalidGPError as exc:
+        raise HTTPException(400, detail="Unknown GP or unavailable race path.") from exc
     df = get_laps_df(year)
-    gp_df = df[df["GP_Name"] == gp] if df is not None else None
+    gp_df = df[df["GP_Name"] == _resolve_gp_key(set(df["GP_Name"]), gp)] if df is not None else None
     row = _lap_row(gp_df)
 
     if row is None or row.empty:
@@ -375,22 +551,7 @@ def get_lap_state(
 
     r = row.iloc[0]
 
-    def _safe(val):
-        """Convert numpy types to Python native; NaN → 0."""
-        if pd.isna(val):
-            return 0
-        try:
-            return val.item()
-        except AttributeError:
-            return val
-
-    # Compute cumulative lap times per driver up to this lap for real gaps
-    laps_up_to = gp_df[gp_df["LapNumber"] <= lap].copy()
-    cum_times = (
-        laps_up_to.sort_values(["Driver", "LapNumber"])
-        .groupby("Driver")["LapTime_s"]
-        .sum()
-    )
+    cum_times = _elapsed_times_at_lap(gp_df, lap)
     driver_cum = cum_times.get(driver, 0.0)
 
     # Build position-sorted list for gap computation at this lap
@@ -398,9 +559,20 @@ def get_lap_state(
     lap_snapshot["_cum"] = lap_snapshot["Driver"].map(cum_times)
     lap_snapshot = lap_snapshot.sort_values("Position")
 
-    drv_pos = int(_safe(r.get("Position", 0)))
-    gap_ahead_s = 0.0
-    if drv_pos > 1:
+    # Position stays None on an unresolved lap (grid formation, incomplete lap)
+    # instead of a coerced 0 -- a value that is ALSO a real position and a real
+    # lookup key downstream (#465, same collision class as the #428/#430 rival
+    # fix a few lines below).
+    drv_pos = _safe_none(r.get("Position"))
+    # None, not 0.0, when there is no car directly ahead to measure (#878).
+    # The leader, an unresolved Position and a pos-1 car missing from the
+    # classified snapshot all used to collapse into 0.0 - a value this same
+    # producer ALSO measures for a genuinely side-by-side pair (four laps in
+    # 2025) - and a falsy `or` downstream then rewrote it into a fabricated
+    # 2.0 rival on the 1,262 laps our driver led. 2,315 laps of the served
+    # season carried that zero; 1,049 of them were not even the leader.
+    gap_ahead_s: Optional[float] = None
+    if drv_pos is not None and drv_pos > 1:
         car_ahead = lap_snapshot[lap_snapshot["Position"] == drv_pos - 1]
         if not car_ahead.empty:
             gap_ahead_s = abs(float(driver_cum - car_ahead.iloc[0]["_cum"]))
@@ -410,22 +582,43 @@ def get_lap_state(
         "team": str(r.get("Team", "")),
         "lap_number": int(_safe(r.get("LapNumber", lap))),
         "lap_time_s": float(_safe(r.get("LapTime_s", 0))),
+        # The featured parquet's own previous-lap time (N04's Prev_LapTime
+        # column), NOT this lap's own lap_time_s reused as a stand-in -- that
+        # self-referential default fed the pace agent's own most recent
+        # prediction back in as "previous" and made pace self-fulfilling (#435).
+        "prev_lap_time": _prev_lap_time_for_row(r, gp_df, driver),
         "position": drv_pos,
         "compound": str(r.get("Compound", "")),
         "compound_id": int(_safe(r.get("CompoundID", 0))),
-        "tyre_life": int(_safe(r.get("TyreLife", 0))),
+        "tyre_life": _safe_none(r.get("TyreLife")),
         "stint": int(_safe(r.get("Stint", 1))),
+        "stint_baseline_tyre_life": _stint_baseline_tyre_life(
+            gp_df,
+            driver,
+            r.get("Stint"),
+        ),
         "fresh_tyre": bool(r.get("FreshTyre", False)),
         "speed_i1": float(_safe(r.get("SpeedI1", 0))),
         "speed_i2": float(_safe(r.get("SpeedI2", 0))),
         "speed_fl": float(_safe(r.get("SpeedFL", 0))),
-        "speed_st": float(_safe(r.get("SpeedST", 0))),
+        "speed_st": _safe_none(r.get("SpeedST")),
         "fuel_load": float(_safe(r.get("FuelLoad", 0))),
-        "driver_number": int(_safe(r.get("DriverNumber", 0))),
+        # 0 is not a stand-in for a car number, it is a value the model can FIND:
+        # N06 trains on DriverNumber 1-81, so a 0 sorts below every real number
+        # and sends each split down its left branch. The sibling on the replay
+        # path served exactly this 0 on 100% of laps until #831. Absent stays
+        # absent and reaches the model as NaN.
+        #
+        # `int(...)` is kept and is not decoration: this producer falls back to
+        # the RAW per-race parquet, where DriverNumber is dtype=object holding
+        # STRINGS ('1', '10'), while the featured frame holds int32. Returning
+        # the value untouched would hand the model a string on exactly the
+        # Safety-Car and pit laps the fallback exists for.
+        "driver_number": _int_or_none(r.get("DriverNumber")),
         "sector1_s": float(_safe(r.get("Sector1_s", 0))),
         "sector2_s": float(_safe(r.get("Sector2_s", 0))),
         "sector3_s": float(_safe(r.get("Sector3_s", 0))),
-        "gap_ahead_s": round(gap_ahead_s, 3),
+        "gap_ahead_s": round(gap_ahead_s, 3) if gap_ahead_s is not None else None,
     }
 
     # Rivals: every other driver still CLASSIFIED on this lap, with real gaps.
@@ -446,25 +639,59 @@ def get_lap_state(
     rivals = []
     for _, rr in rivals_df.iterrows():
         rival_pos = int(rr["Position"])
-        rival_gap = 0.0
+        rival_gap: Optional[float] = None  # the same absence rule as the driver slot
         if rival_pos > 1:
             ahead = lap_snapshot[lap_snapshot["Position"] == rival_pos - 1]
             if not ahead.empty:
                 rival_gap = abs(float(rr["_cum"] - ahead.iloc[0]["_cum"]))
-        rivals.append({
-            "driver": str(rr.get("Driver", "")),
-            "team": str(rr.get("Team", "")),
-            "position": rival_pos,
-            "lap_time_s": float(_safe(rr.get("LapTime_s", 0))),
-            "compound": str(rr.get("Compound", "")),
-            "tyre_life": int(_safe(rr.get("TyreLife", 0))),
-            "gap_ahead_s": round(rival_gap, 3),
-        })
+        # Driver-relative interval (rival elapsed time minus ours): the sign
+        # encodes ahead/behind, the magnitude is the on-track gap to OUR car.
+        # RaceStateManager already emits this per rival; mirroring it here lets a
+        # user-chosen rival be scored against our driver rather than against the
+        # car one position ahead of it (#431). Only real when both elapsed times
+        # are present — never defaulted to a searchable 0 (the #428 lesson).
+        rival_cum = rr["_cum"]
+        interval_to_driver = None
+        if pd.notna(rival_cum) and driver in cum_times and pd.notna(driver_cum):
+            interval_to_driver = round(float(rival_cum) - float(driver_cum), 3)
+        rivals.append(
+            {
+                "driver": str(rr.get("Driver", "")),
+                "team": str(rr.get("Team", "")),
+                "position": rival_pos,
+                "lap_time_s": float(_safe(rr.get("LapTime_s", 0))),
+                "compound": str(rr.get("Compound", "")),
+                "tyre_life": _safe_none(rr.get("TyreLife")),
+                "gap_ahead_s": round(rival_gap, 3) if rival_gap is not None else None,
+                "interval_to_driver_s": interval_to_driver,
+                # An overcut needs someone in the pit lane, and this producer was
+                # not saying whether anyone was. The projection reads the key with
+                # a False default, so its absence was not "unknown", it was an
+                # assertion that nobody is stopping, and OVERCUT could never be
+                # eligible through this endpoint.
+                #
+                # Derivable only when the frame carries PitInTime. The featured
+                # parquet drops that column, but it also drops the pit laps
+                # themselves, so a rival who IS in the pit lane always arrives
+                # through the raw fallback, which keeps it. None where the column
+                # is absent: not knowing is not the same as knowing they stayed
+                # out, and this dict is the only place that distinction survives.
+                "is_pitting": (
+                    bool(pd.notna(rr.get("PitInTime")))
+                    if "PitInTime" in lap_snapshot.columns
+                    else None
+                ),
+            }
+        )
 
     weather = {
-        "air_temp": float(_safe(r.get("AirTemp", 25))),
-        "track_temp": float(_safe(r.get("TrackTemp", 40))),
-        "humidity": float(_safe(r.get("Humidity", 50))),
+        "air_temp": _safe_none(r.get("AirTemp")),
+        "track_temp": _safe_none(r.get("TrackTemp")),
+        # track_temp_start belongs in weather, not session_meta: the only consumer
+        # (race_situation_agent's track_temp_delta feature) reads wx['track_temp_start'],
+        # so a session_meta-only value silently fell back to 38.0 everywhere (#486).
+        "track_temp_start": _session_track_temp_start(gp_df),
+        "humidity": _safe_none(r.get("Humidity")),
         "rainfall": int(_safe(r.get("Rainfall", 0))),
     }
 
@@ -482,14 +709,34 @@ def get_lap_state(
             "team": driver_dict["team"],
             "total_laps": total_laps,
         },
+        # Art. 30.5(m) state, for us and for every rival. Imported from the
+        # simulation package rather than derived here: this endpoint has a
+        # history of reimplementing RaceStateManager and inheriting the bugs
+        # that file had already fixed, and stint counting is exactly the kind of
+        # arithmetic that drifts between two copies. Without these keys the API
+        # path silently loses the terminal liability, since an unknown
+        # obligation disables it by design.
+        "stint_flags": _stint_flags_for(gp_df, driver, int(lap)),
+        "rival_stop_pending": {
+            rival["driver"]: _stint_flags_for(gp_df, rival["driver"], int(lap))[
+                "mandatory_stop_pending"
+            ]
+            for rival in rivals
+            if rival.get("driver")
+        },
     }
+
 
 # ---------------------------------------------------------------------------
 # /pace — N25 XGBoost lap-time prediction + bootstrap CI
 # ---------------------------------------------------------------------------
 
 
-@router.post("/pace", response_model=StrategyResponse, dependencies=[Depends(rate_limit("pace", capacity=20, per_minute=60))])
+@router.post(
+    "/pace",
+    response_model=StrategyResponse,
+    dependencies=[Depends(rate_limit("pace", capacity=20, per_minute=60))],
+)
 def predict_pace(request: PaceRequest):
     """Run the Pace Agent (N25) for a single lap."""
     try:
@@ -498,10 +745,8 @@ def predict_pace(request: PaceRequest):
         result = run_pace_agent_from_state(request.lap_state)
         return StrategyResponse(agent="pace", result=_to_dict(result))
     except (KeyError, TypeError, ValueError) as exc:
-        logger.warning("Pace agent validation error: %s", exc)
         raise _agent_error("pace", exc, status=422)
     except Exception as exc:
-        logger.error("Pace agent error: %s", exc, exc_info=True)
         raise _agent_error("pace", exc)
 
 
@@ -510,10 +755,11 @@ def predict_pace(request: PaceRequest):
 # ---------------------------------------------------------------------------
 
 
-@router.post("/pace-range", dependencies=[Depends(rate_limit("pace-range", capacity=5, per_minute=10))])
+@router.post(
+    "/pace-range", dependencies=[Depends(rate_limit("pace-range", capacity=5, per_minute=10))]
+)
 def predict_pace_range(request: PaceRangeRequest):
     """Run Pace Agent across a lap range and return actual vs predicted."""
-    import numpy as np
 
     from src.agents.pace_agent import run_pace_agent_from_state
 
@@ -521,7 +767,13 @@ def predict_pace_range(request: PaceRangeRequest):
     if df is None:
         raise HTTPException(503, detail=f"No parquet for {request.year}")
 
-    gp_df = df[df["GP_Name"] == request.gp]
+    # Through the resolver: a GP arrives in whichever of its four spellings the caller
+    # holds, and a bare mask 404s on data that is present — 'Miami Gardens' against a
+    # frame that stores 'Miami' matches nothing. Loud rather than corrupting, but still
+    # a route refusing a race it has.
+    gp_df = df[
+        df["GP_Name"] == _resolve_gp_key(set(df["GP_Name"].dropna().astype(str)), request.gp)
+    ]
     if gp_df.empty:
         raise HTTPException(404, detail=f"GP '{request.gp}' not found")
 
@@ -530,8 +782,7 @@ def predict_pace_range(request: PaceRangeRequest):
         raise HTTPException(404, detail=f"Driver '{request.driver}' not found")
 
     drv_df = drv_df[
-        (drv_df["LapNumber"] >= request.lap_start)
-        & (drv_df["LapNumber"] <= request.lap_end)
+        (drv_df["LapNumber"] >= request.lap_start) & (drv_df["LapNumber"] <= request.lap_end)
     ]
 
     total_laps = int(gp_df["LapNumber"].max())
@@ -544,12 +795,17 @@ def predict_pace_range(request: PaceRangeRequest):
         # Skip laps without a valid previous lap time (lap 1 of each stint)
         prev_lt = row.get("Prev_LapTime")
         if pd.isna(prev_lt) or (prev_lt is not None and prev_lt < 60):
-            results.append({
-                "lap": lap_num, "actual": actual,
-                "pred": None, "ci_p10": None, "ci_p90": None,
-                "compound": str(row.get("Compound", "")),
-                "stint": int(row.get("Stint", 1)),
-            })
+            results.append(
+                {
+                    "lap": lap_num,
+                    "actual": actual,
+                    "pred": None,
+                    "ci_p10": None,
+                    "ci_p90": None,
+                    "compound": str(row.get("Compound", "")),
+                    "stint": int(row.get("Stint", 1)),
+                }
+            )
             continue
 
         # Build a minimal lap_state for this row
@@ -557,25 +813,201 @@ def predict_pace_range(request: PaceRangeRequest):
 
         try:
             out = run_pace_agent_from_state(lap_state)
-            results.append({
-                "lap": lap_num, "actual": actual,
-                "pred": out.lap_time_pred, "ci_p10": out.ci_p10, "ci_p90": out.ci_p90,
-                "compound": str(row.get("Compound", "")),
-                "stint": int(row.get("Stint", 1)),
-            })
-        except Exception:
-            results.append({
-                "lap": lap_num, "actual": actual,
-                "pred": None, "ci_p10": None, "ci_p90": None,
-                "compound": str(row.get("Compound", "")),
-                "stint": int(row.get("Stint", 1)),
-            })
+            results.append(
+                {
+                    "lap": lap_num,
+                    "actual": actual,
+                    "pred": out.lap_time_pred,
+                    "ci_p10": out.ci_p10,
+                    "ci_p90": out.ci_p90,
+                    "compound": str(row.get("Compound", "")),
+                    "stint": int(row.get("Stint", 1)),
+                }
+            )
+        except Exception as exc:
+            logger.warning("Pace range skipped lap %s (%s)", lap_num, type(exc).__name__)
+            results.append(
+                {
+                    "lap": lap_num,
+                    "actual": actual,
+                    "pred": None,
+                    "ci_p10": None,
+                    "ci_p90": None,
+                    "compound": str(row.get("Compound", "")),
+                    "stint": int(row.get("Stint", 1)),
+                }
+            )
 
     return {"predictions": results, "count": len(results)}
 
 
+def _elapsed_times_at_lap(gp_df, lap: int):
+    """Session elapsed time per driver at the end of ``lap``, for gap computation.
+
+    Reads ``Time_s`` (elapsed since session start), which is what FastF1 itself uses
+    for gaps and what `RaceStateManager._compute_session_times` settled on. NOT a
+    cumulative sum of ``LapTime_s``: the featured parquet drops each driver's SC, pit
+    and out laps, so drivers lose different amounts of time from the sum and the
+    resulting "gap" is meaningless. Measured at Lusail 2025 lap 20, the sum put NOR
+    80.868 s behind PIA where the real gap was 3.578 s, and TSU was off by 173.7 s
+    (#437). Elapsed time has no such hole: it is a reading, not a reconstruction.
+
+    Falls back to the old sum, loudly, if ``Time_s`` is absent. The loader restores it
+    from the raw per-race parquet (#447), so absence means that restoration failed and
+    the caller should know the gaps are degraded rather than silently trust them.
+
+    The all-NaN case is checked explicitly, not just column presence: a GP whose raw
+    parquet lacks Time (or failed the restore silently) still gets a Time_s COLUMN from
+    the merge, filled entirely with NaN, and ``"Time_s" not in gp_df.columns`` passes
+    right over that -- the exact "default only fires when the KEY is missing, never when
+    the VALUE is" bug class (#486).
+    """
+    if "Time_s" not in gp_df.columns or not gp_df["Time_s"].notna().any():
+        logger.warning(
+            "Time_s absent or entirely NaN in the laps frame: falling back to cumulative "
+            "LapTime_s sums, which understate gaps wherever laps were dropped (#437/#447)"
+        )
+        laps_up_to = gp_df[gp_df["LapNumber"] <= lap]
+        return laps_up_to.sort_values(["Driver", "LapNumber"]).groupby("Driver")["LapTime_s"].sum()
+
+    at_lap = gp_df[gp_df["LapNumber"] == lap]
+    return at_lap.set_index("Driver")["Time_s"].dropna()
+
+
+def _stint_baseline_tyre_life(gp_df, driver: str, stint) -> Optional[int]:
+    """TyreLife at the first lap of `driver`'s `stint`, or None if unresolvable.
+
+    N06 trains `FuelEffect` as `(TyreLife - min(TyreLife of the stint)) * 0.055`, but
+    `run_pace_agent_from_state` receives only the lap_state — it has no laps frame to
+    take a minimum from. So the baseline has to travel INSIDE the lap_state, and the
+    producers (which do hold the frame) are the ones that can compute it (#446).
+
+    Returns None rather than a guess when the stint or its TyreLife is unresolvable; the
+    agent then emits NaN plus a warning, which XGBoost handles natively (the training
+    parquet itself carries 2% null FuelEffect) and which nobody can mistake for a reading.
+
+    Caveat worth knowing: on the FEATURED frame the stint's opening laps are often the
+    out-laps that N04's IsAccurate filter drops, so the minimum can sit 1-2 laps late and
+    understate FuelEffect by <= ~0.11 s. Bounded, conservative, and 40x smaller than the
+    bug it replaces. The raw-parquet fallback path sees the full stint and is exact.
+    """
+    if stint is None or pd.isna(stint):
+        return None
+    rows = gp_df[(gp_df["Driver"] == driver) & (gp_df["Stint"] == stint)]
+    tyre_life = rows["TyreLife"].dropna() if "TyreLife" in rows.columns else None
+    if tyre_life is None or tyre_life.empty:
+        return None
+    return int(tyre_life.min())
+
+
+def _session_track_temp_start(gp_df) -> Optional[float]:
+    """The session's first-sample TrackTemp for this GP, or None if unavailable.
+
+    N14 trains ``track_temp_delta = track_temp - track_temp_start`` as its 5th most
+    important feature (~6% gain). Its consumer (`race_situation_agent.py`) defaults
+    `track_temp_start` to the CURRENT lap's track_temp whenever this key is absent
+    from `session_meta`, which zeroes the delta on every lap of every race (#486).
+    `RaceStateManager` derives the equivalent value from a dedicated weather_df; the
+    API path only ever loads the laps frame, so the earliest chronological non-NaN
+    TrackTemp reading for this GP is the same session-opening value.
+    """
+    if "TrackTemp" not in gp_df.columns:
+        return None
+    ordered = gp_df.sort_values("LapNumber")["TrackTemp"].dropna()
+    if ordered.empty:
+        return None
+    return float(ordered.iloc[0])
+
+
+def _prev_lap_time_for_row(row, gp_df, driver: str) -> Optional[float]:
+    """This row's previous-lap time in seconds, or None when unavailable.
+
+    Prefers the featured parquet's own `Prev_LapTime` column (N04's pre-computed
+    previous-lap-time feature) when present. The raw per-race fallback frame
+    (`_get_race_laps_df`, serving Safety Car / pit / out laps the featured parquet
+    drops, #447) carries no such column, so it derives the value from the SAME
+    driver's previous SURVIVING lap WITHIN THE SAME STINT, reproducing N04's
+    transform rather than reimplementing its intent. Missing either way -> None,
+    never the CURRENT lap's own time: that self-referential default is #435.
+
+    The fallback's quality filter (IsAccurate & ~Deleted & LapTime_s < 180 &
+    LapNumber > 1) and Stint scoping are load-bearing (#728/#746): an out-lap
+    is excluded and is ~22 s wrong as an anchor, worse than the 90.0 default.
+    """
+
+    def _to_seconds(val):
+        """Accept either a raw seconds float or a timedelta-like value."""
+        if pd.isna(val):
+            return None
+        if hasattr(val, "total_seconds"):
+            return float(val.total_seconds())
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            return None
+
+    if "Prev_LapTime" in row.index:
+        return _to_seconds(row.get("Prev_LapTime"))
+
+    # Fallback: reconstruct N04's Prev_LapTime from the raw frame, scoped to
+    # the same Stint and filtered by quality, mirroring RaceStateManager's
+    # _precompute_prev_lap_times (#728/#746).
+    lap_number = row.get("LapNumber")
+    stint = row.get("Stint")
+    if pd.isna(lap_number) or pd.isna(stint):
+        return None
+
+    if "Stint" not in gp_df.columns:
+        return None
+    driver_laps = gp_df[(gp_df["Driver"] == driver) & (gp_df["Stint"] == stint)]
+    if driver_laps.empty:
+        return None
+
+    # Whichever name this frame uses for the same quantity. The raw fallback frame
+    # carries `LapTime` as a timedelta and the featured one carries `LapTime_s` as
+    # seconds; reading only one of them raises KeyError on the other, and this
+    # function is reached from both. The first draft did exactly that and would have
+    # raised on whichever frame it was not written for.
+    if "LapTime_s" in driver_laps.columns:
+        seconds = driver_laps["LapTime_s"].map(_to_seconds)
+    elif "LapTime" in driver_laps.columns:
+        seconds = driver_laps["LapTime"].map(_to_seconds)
+    else:
+        return None
+
+    # N04's filter_baseline_laps: IsAccurate & ~Deleted & LapTime_s < 180 &
+    # LapNumber > 1. The RAW frame carries both flags, which is what makes this
+    # fallback able to exclude an out-lap at all; the FEATURED frame has neither, and
+    # excludes nothing on them, which is harmless because that frame reaches here only
+    # when its own Prev_LapTime is absent. An earlier version of this comment had the
+    # two frames the wrong way round.
+    surviving = seconds.notna() & (seconds < 180) & (driver_laps["LapNumber"] > 1)
+    if "IsAccurate" in driver_laps.columns:
+        surviving &= driver_laps["IsAccurate"].fillna(False).astype(bool)
+    if "Deleted" in driver_laps.columns:
+        surviving &= ~driver_laps["Deleted"].fillna(False).astype(bool)
+
+    # The LAST surviving lap before this one, which does not require THIS lap to have
+    # survived. That matters for SAFETY CAR laps: measured on Lusail 2025, 27 of them
+    # get a real anchor this way, where a lookup keyed on the current lap's own quality
+    # would have returned None for all of them.
+    #
+    # It does NOT serve out-laps, and an earlier version of this comment claimed it
+    # did. Measured on the same race: 42 out-laps, 0 anchored. Stint scoping makes an
+    # out-lap the first lap of its stint, so no earlier lap exists inside it. That is
+    # correct rather than a gap: N04 has NaN there too, and the pace agent's own
+    # placeholder is what the model was trained to see for a stint's first lap.
+    earlier = surviving & (driver_laps["LapNumber"] < int(lap_number))
+    if not earlier.any():
+        return None
+
+    previous_lap = driver_laps.loc[earlier, "LapNumber"].idxmax()
+    return _to_seconds(seconds.loc[previous_lap])
+
+
 def _build_lap_state_from_row(row, gp_df, gp: str, year: int, total_laps: int) -> dict:
     """Build the canonical lap_state dict from a single parquet row."""
+
     def _s(val, default=0):
         if pd.isna(val):
             return default
@@ -585,25 +1017,34 @@ def _build_lap_state_from_row(row, gp_df, gp: str, year: int, total_laps: int) -
             return val
 
     lap = int(row["LapNumber"])
+    driver_code = str(row.get("Driver", ""))
     return {
         "lap_number": lap,
         "driver": {
-            "driver": str(row.get("Driver", "")),
+            "driver": driver_code,
             "team": str(row.get("Team", "")),
             "lap_number": lap,
             "lap_time_s": float(_s(row.get("LapTime_s", 0))),
-            "position": int(_s(row.get("Position", 10))),
+            "prev_lap_time": _prev_lap_time_for_row(row, gp_df, driver_code),
+            "position": _safe_none(row.get("Position")),
             "compound": str(row.get("Compound", "")),
             "compound_id": int(_s(row.get("CompoundID", 0))),
-            "tyre_life": int(_s(row.get("TyreLife", 0))),
+            "tyre_life": _safe_none(row.get("TyreLife")),
             "stint": int(_s(row.get("Stint", 1))),
+            "stint_baseline_tyre_life": _stint_baseline_tyre_life(
+                gp_df,
+                driver_code,
+                row.get("Stint"),
+            ),
             "fresh_tyre": bool(row.get("FreshTyre", False)),
             "speed_i1": float(_s(row.get("SpeedI1", 0))),
             "speed_i2": float(_s(row.get("SpeedI2", 0))),
             "speed_fl": float(_s(row.get("SpeedFL", 0))),
             "speed_st": float(_s(row.get("SpeedST", 0))),
             "fuel_load": float(_s(row.get("FuelLoad", 0))),
-            "driver_number": int(_s(row.get("DriverNumber", 0))),
+            # The twin of the producer above, and it had the same 0 default.
+            # See there for why 0 is a findable value, and why the int stays.
+            "driver_number": _int_or_none(row.get("DriverNumber")),
             "sector1_s": float(_s(row.get("Sector1_s", 0))),
             "sector2_s": float(_s(row.get("Sector2_s", 0))),
             "sector3_s": float(_s(row.get("Sector3_s", 0))),
@@ -612,12 +1053,16 @@ def _build_lap_state_from_row(row, gp_df, gp: str, year: int, total_laps: int) -
         "weather": {
             "air_temp": float(_s(row.get("AirTemp", 25))),
             "track_temp": float(_s(row.get("TrackTemp", 40))),
+            # In weather, not session_meta — the track_temp_delta consumer reads it
+            # from wx, so a session_meta-only value fell back to 38.0 (#486).
+            "track_temp_start": _session_track_temp_start(gp_df),
             "humidity": float(_s(row.get("Humidity", 50))),
             "rainfall": int(_s(row.get("Rainfall", 0))),
         },
         "session_meta": {
-            "gp_name": gp, "year": year,
-            "driver": str(row.get("Driver", "")),
+            "gp_name": gp,
+            "year": year,
+            "driver": driver_code,
             "team": str(row.get("Team", "")),
             "total_laps": total_laps,
         },
@@ -629,7 +1074,9 @@ def _build_lap_state_from_row(row, gp_df, gp: str, year: int, total_laps: int) -
 # ---------------------------------------------------------------------------
 
 
-@router.post("/tire-range", dependencies=[Depends(rate_limit("tire-range", capacity=5, per_minute=10))])
+@router.post(
+    "/tire-range", dependencies=[Depends(rate_limit("tire-range", capacity=5, per_minute=10))]
+)
 def predict_tire_range(
     request: PaceRangeRequest,
     laps_df: pd.DataFrame = Depends(_require_laps_df),
@@ -647,12 +1094,22 @@ def predict_tire_range(
     """
     import torch
 
-    from src.agents.tire_agent import _compound_name_to_id, _get_default_tire_agent
+    from src.agents.tire_agent import (
+        TireAgentConfig,
+        _compound_name_to_id,
+        _get_default_tire_agent,
+    )
 
     df = get_laps_df(request.year)
     if df is None:
         raise HTTPException(503, detail=f"No parquet for {request.year}")
-    gp_df = df[df["GP_Name"] == request.gp]
+    # Through the resolver: a GP arrives in whichever of its four spellings the caller
+    # holds, and a bare mask 404s on data that is present — 'Miami Gardens' against a
+    # frame that stores 'Miami' matches nothing. Loud rather than corrupting, but still
+    # a route refusing a race it has.
+    gp_df = df[
+        df["GP_Name"] == _resolve_gp_key(set(df["GP_Name"].dropna().astype(str)), request.gp)
+    ]
     if gp_df.empty:
         raise HTTPException(404, detail=f"GP '{request.gp}' not found")
     drv_df = gp_df[gp_df["Driver"] == request.driver].sort_values("LapNumber")
@@ -671,19 +1128,35 @@ def predict_tire_range(
     # invoke the LLM (slow) and leaves the model in MC-train mode, which corrupts
     # the eval-mode prediction scale — the manual setup keeps the forward clean.
     team = str(drv_df.iloc[0].get("Team", "")) if not drv_df.empty else ""
-    agent.laps_df = laps_df.copy()
-    lt_col = "LapTime_s" if "LapTime_s" in laps_df.columns else "LapTime"
-    lap_times = pd.to_numeric(laps_df[lt_col], errors="coerce").dropna()
-    if "TrackStatus" in laps_df.columns:
-        clean_mask = laps_df["TrackStatus"].astype(str) == "1"
+    # Scope the agent to THIS Grand Prix, not the whole season. `laps_df` from the
+    # dependency holds all 24 races, and `_get_driver_stint` matches on Driver +
+    # Compound + TyreLife; without the GP scope a MEDIUM stint at this circuit also
+    # matches every other race's MEDIUM stint, so the TCN window mixed 8 GPs and read a
+    # later race's lap as "current". `gp_df` is the same single-race frame `run_lap`
+    # passes the agents via `_scope_laps_to_gp` (#429/#480).
+    agent.laps_df = gp_df.copy()
+    lt_col = "LapTime_s" if "LapTime_s" in gp_df.columns else "LapTime"
+    lap_times = pd.to_numeric(gp_df[lt_col], errors="coerce").dropna()
+    if "TrackStatus" in gp_df.columns:
+        clean_mask = gp_df["TrackStatus"].astype(str) == "1"
         clean_times = lap_times[clean_mask] if clean_mask.sum() > 0 else lap_times
     else:
         clean_times = lap_times
     agent.session_meta = {
         "fastest_lap_s": float(clean_times.min()) if len(clean_times) > 0 else 90.0,
-        "cluster_mean_lap_s": float(clean_times.mean()) if len(clean_times) > 0 else 90.0,
+        # The TRAINED per-cluster constant, not this race's own mean lap time. N04 built
+        # lap_time_vs_cluster_mean by subtracting one constant per CLUSTER (standard
+        # deviation 0.0 within a cluster); a race's own mean is a different quantity that
+        # happens to share the units. The two sibling builders in the parent repo were
+        # corrected together and this third one was missed, which left the Tyres tab's TCN
+        # chart running on a delta shifted by a mean of 6.14 s and up to 14.56 s.
+        # `cluster_for`, not a raw `.get`: request.gp arrives in whichever of the four GP
+        # spellings the caller holds, and the map is keyed by the parquet slug.
+        "cluster_mean_lap_s": TireAgentConfig._TRAINED_CLUSTER_MEAN_LAP_S.get(
+            agent.cfg.cluster_for(request.gp, 0), 0.0
+        ),
         "total_laps": total_laps,
-        "cluster_id": agent.cfg.circuit_cluster_map.get(request.gp, 0),
+        "cluster_id": agent.cfg.cluster_for(request.gp, 0),
         "team_id": agent.cfg.team_id_map.get(team, 4),
         "year": request.year,
         "AirTemp": 28.0,
@@ -711,6 +1184,18 @@ def predict_tire_range(
                 if compound.startswith("C")
                 else _compound_name_to_id(compound, request.gp, request.year)
             )
+            # Feed the same stint/lap scope keys run_from_state sets, so the TCN window
+            # is this driver's current stint up to this lap, not every stint on the
+            # compound and not future laps (#449/#485). Set per lap since the loop walks
+            # the stint forward.
+            if not pd.isna(row.get("Stint")):
+                agent.session_meta[f"{request.driver}_stint"] = int(row["Stint"])
+            # _get_driver_stint matches this against the raw Compound column;
+            # `compound_id` above is the separate, normalized model lookup key.
+            agent.session_meta[f"{request.driver}_compound"] = (
+                None if pd.isna(row.get("Compound")) else compound
+            )
+            agent.session_meta["current_lap"] = lap
             stint = agent._get_driver_stint(request.driver, tyre_life)
             if stint is not None and compound_id in agent.bundles:
                 tensor = agent._build_stint_tensor(stint, compound_id, agent.session_meta)
@@ -719,7 +1204,7 @@ def predict_tire_range(
                     model.eval()
                     pred = float(model(tensor).item())
         except Exception as exc:  # noqa: BLE001 — a bad lap just leaves a gap, never a 500
-            logger.debug("tire-range: skipping lap %s (%s)", lap, exc)
+            logger.warning("Tire range skipped lap %s (%s)", lap, type(exc).__name__)
             pred = None
 
         results.append(
@@ -740,7 +1225,14 @@ def predict_tire_range(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/tire", response_model=StrategyResponse, dependencies=[Depends(rate_limit("tire", capacity=20, per_minute=60))])
+@router.post(
+    "/tire",
+    response_model=StrategyResponse,
+    dependencies=[
+        Depends(rate_limit("tire", capacity=20, per_minute=60)),
+        Depends(_require_strategy_provider),
+    ],
+)
 def predict_tire(
     request: TireRequest,
     laps_df: pd.DataFrame = Depends(_require_laps_df),
@@ -749,15 +1241,15 @@ def predict_tire(
     try:
         from src.agents.tire_agent import run_tire_agent_from_state
 
-        result = run_tire_agent_from_state(request.lap_state, laps_df)
+        result = run_tire_agent_from_state(
+            request.lap_state, _scope_to_race(laps_df, request.lap_state)
+        )
         return StrategyResponse(agent="tire", result=_to_dict(result))
     except (KeyError, TypeError, ValueError) as exc:
-        logger.warning("Tire agent validation error: %s", exc)
         raise _agent_error("tire", exc, status=422)
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error("Tire agent error: %s", exc, exc_info=True)
         raise _agent_error("tire", exc)
 
 
@@ -766,7 +1258,14 @@ def predict_tire(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/situation", response_model=StrategyResponse, dependencies=[Depends(rate_limit("situation", capacity=20, per_minute=60))])
+@router.post(
+    "/situation",
+    response_model=StrategyResponse,
+    dependencies=[
+        Depends(rate_limit("situation", capacity=20, per_minute=60)),
+        Depends(_require_strategy_provider),
+    ],
+)
 def predict_situation(
     request: SituationRequest,
     laps_df: pd.DataFrame = Depends(_require_laps_df),
@@ -775,15 +1274,15 @@ def predict_situation(
     try:
         from src.agents.race_situation_agent import run_race_situation_agent_from_state
 
-        result = run_race_situation_agent_from_state(request.lap_state, laps_df)
+        result = run_race_situation_agent_from_state(
+            request.lap_state, _scope_to_race(laps_df, request.lap_state)
+        )
         return StrategyResponse(agent="situation", result=_to_dict(result))
     except (KeyError, TypeError, ValueError) as exc:
-        logger.warning("Situation agent validation error: %s", exc)
         raise _agent_error("situation", exc, status=422)
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error("Situation agent error: %s", exc, exc_info=True)
         raise _agent_error("situation", exc)
 
 
@@ -792,7 +1291,14 @@ def predict_situation(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/pit", response_model=StrategyResponse, dependencies=[Depends(rate_limit("pit", capacity=20, per_minute=60))])
+@router.post(
+    "/pit",
+    response_model=StrategyResponse,
+    dependencies=[
+        Depends(rate_limit("pit", capacity=20, per_minute=60)),
+        Depends(_require_strategy_provider),
+    ],
+)
 def predict_pit(
     request: PitRequest,
     laps_df: pd.DataFrame = Depends(_require_laps_df),
@@ -801,15 +1307,15 @@ def predict_pit(
     try:
         from src.agents.pit_strategy_agent import run_pit_strategy_agent_from_state
 
-        result = run_pit_strategy_agent_from_state(request.lap_state, laps_df)
+        result = run_pit_strategy_agent_from_state(
+            request.lap_state, _scope_to_race(laps_df, request.lap_state)
+        )
         return StrategyResponse(agent="pit", result=_to_dict(result))
     except (KeyError, TypeError, ValueError) as exc:
-        logger.warning("Pit agent validation error: %s", exc)
         raise _agent_error("pit", exc, status=422)
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error("Pit strategy agent error: %s", exc, exc_info=True)
         raise _agent_error("pit", exc)
 
 
@@ -818,7 +1324,14 @@ def predict_pit(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/radio", response_model=StrategyResponse, dependencies=[Depends(rate_limit("radio", capacity=20, per_minute=60))])
+@router.post(
+    "/radio",
+    response_model=StrategyResponse,
+    dependencies=[
+        Depends(rate_limit("radio", capacity=20, per_minute=60)),
+        Depends(_require_strategy_provider),
+    ],
+)
 def analyze_radio(
     request: RadioRequest,
     laps_df: pd.DataFrame = Depends(_require_laps_df),
@@ -841,15 +1354,13 @@ def analyze_radio(
             "rcm_events": rcm_events,
         }
 
-        result = run_radio_agent_from_state(lap_state, laps_df)
+        result = run_radio_agent_from_state(lap_state, _scope_to_race(laps_df, lap_state))
         return StrategyResponse(agent="radio", result=_to_dict(result))
     except (KeyError, TypeError, ValueError) as exc:
-        logger.warning("Radio agent validation error: %s", exc)
         raise _agent_error("radio", exc, status=422)
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error("Radio agent error: %s", exc, exc_info=True)
         raise _agent_error("radio", exc)
 
 
@@ -858,19 +1369,27 @@ def analyze_radio(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/rag", response_model=StrategyResponse, dependencies=[Depends(rate_limit("rag", capacity=5, per_minute=10))])
+@router.post(
+    "/rag",
+    response_model=StrategyResponse,
+    dependencies=[
+        Depends(rate_limit("rag", capacity=5, per_minute=10)),
+        Depends(_require_strategy_provider),
+    ],
+)
 def query_rag(request: RagRequest):
     """Run the RAG Agent (N30) to answer a regulation question."""
     try:
+        from backend.mcp_tools import _normalize_year
+
         from src.agents.rag_agent import run_rag_agent
 
-        result = run_rag_agent(request.question)
+        year = _normalize_year(request.year) if request.year is not None else None
+        result = run_rag_agent(request.question, year=year)
         return StrategyResponse(agent="rag", result=_to_dict(result))
     except (KeyError, TypeError, ValueError) as exc:
-        logger.warning("RAG agent validation error: %s", exc)
         raise _agent_error("rag", exc, status=422)
     except Exception as exc:
-        logger.error("RAG agent error: %s", exc, exc_info=True)
         raise _agent_error("rag", exc)
 
 
@@ -898,6 +1417,8 @@ def _get_radio_runner(year: int, gp: str, laps_df: pd.DataFrame):
     request path — only the pre-parsed rcm.parquet is needed for the SC override.
     A missing corpus degrades to None (no RCM), never an error.
     """
+    gp = validate_gp_name(gp)
+    validate_radio_paths(year, gp)
     key = (year, gp)
     if key in _RADIO_RUNNER_CACHE:
         return _RADIO_RUNNER_CACHE[key]
@@ -913,12 +1434,14 @@ def _get_radio_runner(year: int, gp: str, laps_df: pd.DataFrame):
             disable_transcription=True,
         )
     except Exception as exc:  # noqa: BLE001 - corpus is optional; degrade to no RCM
-        logger.warning("Radio/RCM corpus unavailable for %s %d: %s", gp, year, exc)
+        logger.warning("Radio/RCM corpus unavailable (%s)", type(exc).__name__)
     _RADIO_RUNNER_CACHE[key] = runner
     return runner
 
 
-def _rcm_events_for_lap(year: int, gp: str, laps_df: pd.DataFrame, lap: int) -> List[Dict[str, Any]]:
+def _rcm_events_for_lap(
+    year: int, gp: str, laps_df: pd.DataFrame, lap: int
+) -> List[Dict[str, Any]]:
     """RCM events active at *lap*, replaying the stateful SC tracker from lap 1.
 
     Returns the lap's own RCM rows plus a synthetic SAFETY CAR DEPLOYED when a
@@ -947,7 +1470,14 @@ def _rcm_events_for_lap(year: int, gp: str, laps_df: pd.DataFrame, lap: int) -> 
 # ---------------------------------------------------------------------------
 
 
-@router.post("/recommend", response_model=StrategyResponse, dependencies=[Depends(rate_limit("recommend", capacity=5, per_minute=10))])
+@router.post(
+    "/recommend",
+    response_model=StrategyResponse,
+    dependencies=[
+        Depends(rate_limit("recommend", capacity=5, per_minute=10)),
+        Depends(_require_strategy_provider),
+    ],
+)
 def recommend_strategy(
     request: RecommendRequest,
     laps_df: pd.DataFrame = Depends(_require_laps_df),
@@ -978,7 +1508,17 @@ def recommend_strategy(
         # from Zandvoort and PIA's lap-7 row from Barcelona, while analysing Lusail.
         # Every one of those lookups wants the single race, so one filter here fixes
         # them all without touching the agents.
-        race_laps_df = laps_df[laps_df["GP_Name"] == gp] if gp else laps_df
+        #
+        # Through the shared helper rather than the raw `==` this used to be. A bare mask
+        # neither resolves the four spellings of a GP name — 'Miami Gardens' against a
+        # frame that stores 'Miami' matches nothing — nor guards the result, so an
+        # unresolved name handed the agents an EMPTY frame, which is worse than the
+        # unscoped one this filter exists to replace.
+        # `gp` first, mirroring the old `request.gp_name or session_meta` precedence: the
+        # request carries an explicit field and reading only the lap_state would drop a
+        # documented input, handing the season back to the agents for any caller that
+        # fills the field but not the meta.
+        race_laps_df = _scope_to_race(laps_df, request.lap_state, gp_name=gp or None)
 
         race_state = build_race_state(
             request.lap_state,
@@ -987,6 +1527,7 @@ def recommend_strategy(
             risk_tolerance=request.risk_tolerance,
             radio_msgs=request.radio_msgs,
             rcm_events=rcm_events,
+            rival=request.rival,
         )
 
         result = run_strategy_orchestrator_from_state(
@@ -996,12 +1537,10 @@ def recommend_strategy(
         )
         return StrategyResponse(agent="orchestrator", result=_to_dict(result))
     except (KeyError, TypeError, ValueError) as exc:
-        logger.warning("Orchestrator validation error: %s", exc)
         raise _agent_error("orchestrator", exc, status=422)
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error("Orchestrator error: %s", exc, exc_info=True)
         raise _agent_error("orchestrator", exc)
 
 
@@ -1010,23 +1549,7 @@ def recommend_strategy(
 # ---------------------------------------------------------------------------
 
 # GP name → slug resolver (shared with CLI and radio runner)
-try:
-    from src.f1_strat_manager.gp_slugs import COUNTRY_SLUG_BY_GP, resolve_gp_slug
-except ImportError:
-    COUNTRY_SLUG_BY_GP = {}
-
-    def resolve_gp_slug(gp_name: str) -> str:  # type: ignore[misc]
-        return gp_name.lower().replace(" ", "_")
-
-
-def _radio_corpus_root() -> Path:
-    """Base path for the processed radio corpus."""
-    return get_data_root() / "processed" / "race_radios"
-
-
-def _transcript_cache_root() -> Path:
-    """Base path for cached Whisper transcripts."""
-    return get_data_root() / "processed" / "radio_nlp"
+from src.f1_strat_manager.gp_slugs import COUNTRY_SLUG_BY_GP
 
 
 def _driver_number_to_code(year: int = 2025) -> dict:
@@ -1038,10 +1561,73 @@ def _driver_number_to_code(year: int = 2025) -> dict:
     return dict(zip(mapping["DriverNumber"].astype(int), mapping["Driver"]))
 
 
+_RADIO_CORPUS_CACHE: Dict[tuple, pd.DataFrame] = {}
+
+
+def _get_radio_corpus(year: int, slug: str) -> Optional[pd.DataFrame]:
+    """The radio parquet for one race, or None when the corpus is absent."""
+    slug = resolve_radio_slug(slug)
+    path = contained_data_path("processed", "race_radios", str(year), slug, "radios.parquet")
+    key = (year, slug, path)
+    if key in _RADIO_CORPUS_CACHE:
+        return _RADIO_CORPUS_CACHE[key]
+
+    if not path.is_file():
+        return None
+    frame = pd.read_parquet(path)
+    _RADIO_CORPUS_CACHE[key] = frame
+    return frame
+
+
+def _legacy_radio_key(row: pd.Series, year: int, slug: str) -> str:
+    path = row.get("audio_path")
+    if not isinstance(path, str) or not path:
+        return ""
+    relative = PureWindowsPath(path)
+    if relative.anchor or ".." in relative.parts or ":" in path:
+        return ""
+    return relative.as_posix()
+
+
+def _legacy_radio_transcripts(path: Path) -> dict:
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        logger.warning("Transcript cache unreadable (%s)", type(exc).__name__)
+        return {}
+    if not isinstance(entries, dict):
+        return {}
+    return {
+        key.replace("\\", "/"): value
+        for key, value in entries.items()
+        if isinstance(value, dict) and isinstance(value.get("text"), str) and value["text"].strip()
+    }
+
+
+def _radio_transcript_lookup(
+    year: int, slug: str
+) -> tuple[Callable[[pd.Series, int, str], str], dict]:
+    """Read the contained per-race cache again so new transcripts are visible."""
+    slug = resolve_radio_slug(slug)
+    path = contained_data_path("processed", "radio_nlp", str(year), slug, "transcripts.json")
+    try:
+        import src.f1_strat_manager.radio_cache as radio_cache
+    except ModuleNotFoundError as exc:
+        if exc.name != "src.f1_strat_manager.radio_cache":
+            raise
+        return _legacy_radio_key, _legacy_radio_transcripts(path)
+    return radio_cache.radio_key, radio_cache.read_transcripts(path, year, slug)
+
+
 @router.get("/radio-available-gps")
 def radio_available_gps(year: int = 2025):
     """Return GP names that have a radio corpus for the given year."""
-    corpus = _radio_corpus_root() / str(year)
+    try:
+        corpus = contained_data_path("processed", "race_radios", str(year))
+    except InvalidGPError as exc:
+        raise HTTPException(400, detail="Radio data path is unavailable.") from exc
     if not corpus.is_dir():
         return {"gps": []}
 
@@ -1049,7 +1635,15 @@ def radio_available_gps(year: int = 2025):
     slug_to_gp = {v: k for k, v in COUNTRY_SLUG_BY_GP.items()}
     # Deduplicate (Montreal/Montréal both map to canada)
     seen = {}
-    for slug in sorted(d.name for d in corpus.iterdir() if d.is_dir()):
+    slugs = []
+    for entry in corpus.iterdir():
+        try:
+            contained_entry = contained_data_path("processed", "race_radios", str(year), entry.name)
+        except InvalidGPError:
+            continue
+        if contained_entry.is_dir():
+            slugs.append(entry.name)
+    for slug in sorted(slugs):
         friendly = slug_to_gp.get(slug, slug.replace("_", " ").title())
         if friendly not in seen:
             seen[friendly] = slug
@@ -1063,29 +1657,17 @@ def radio_laps(gp: str, year: int = 2025, driver: Optional[str] = None):
     If *driver* is provided (3-letter code, e.g. 'VER'), only that driver's
     laps are returned.  Otherwise all drivers with radio are listed.
     """
-    import json as _json
-
     try:
-        slug = resolve_gp_slug(gp)
+        slug = validate_radio_paths(year, gp)
     except ValueError as exc:
-        raise HTTPException(400, detail=str(exc))
+        raise HTTPException(400, detail="Unknown GP or unavailable radio path.") from exc
 
-    radios_path = _radio_corpus_root() / str(year) / slug / "radios.parquet"
-    if not radios_path.exists():
+    rdf = _get_radio_corpus(year, slug)
+    if rdf is None:
         return {"drivers": []}
 
-    rdf = pd.read_parquet(radios_path)
     drv_map = _driver_number_to_code(year)
-
-    # Load cached transcripts (if available)
-    transcripts: dict = {}
-    tx_path = _transcript_cache_root() / str(year) / slug / "transcripts.json"
-    if tx_path.exists():
-        try:
-            with open(tx_path, encoding="utf-8") as f:
-                transcripts = _json.load(f)
-        except Exception:
-            pass
+    radio_key, transcripts = _radio_transcript_lookup(year, slug)
 
     # Optionally filter by driver code
     if driver:
@@ -1102,14 +1684,16 @@ def radio_laps(gp: str, year: int = 2025, driver: Optional[str] = None):
         code = drv_map.get(int(drv_num), f"#{drv_num}")
         laps_data = []
         for _, row in grp.sort_values("lap_number").iterrows():
-            audio_key = str(row.get("audio_path", "")).replace("\\", "/")
-            tx = transcripts.get(audio_key, {})
-            laps_data.append({
-                "lap": int(row["lap_number"]),
-                "text": tx.get("text", ""),
-                "has_transcript": bool(tx.get("text")),
-                "audio_path": audio_key,
-            })
+            audio_key = radio_key(row, year, slug)
+            tx = transcripts.get(audio_key, {}) if audio_key else {}
+            laps_data.append(
+                {
+                    "lap": int(row["lap_number"]),
+                    "text": tx.get("text", ""),
+                    "has_transcript": bool(tx.get("text")),
+                    "audio_path": audio_key,
+                }
+            )
         result.append({"driver": code, "driver_number": int(drv_num), "laps": laps_data})
 
     result.sort(key=lambda d: d["driver"])
@@ -1119,18 +1703,15 @@ def radio_laps(gp: str, year: int = 2025, driver: Optional[str] = None):
 @router.get("/radio-transcript")
 def radio_transcript(gp: str, driver: str, lap: int, year: int = 2025):
     """Return the transcript text for a specific driver/lap radio message."""
-    import json as _json
-
     try:
-        slug = resolve_gp_slug(gp)
+        slug = validate_radio_paths(year, gp)
     except ValueError as exc:
-        raise HTTPException(400, detail=str(exc))
+        raise HTTPException(400, detail="Unknown GP or unavailable radio path.") from exc
 
-    radios_path = _radio_corpus_root() / str(year) / slug / "radios.parquet"
-    if not radios_path.exists():
+    rdf = _get_radio_corpus(year, slug)
+    if rdf is None:
         raise HTTPException(404, detail=f"No radio corpus for {gp} {year}")
 
-    rdf = pd.read_parquet(radios_path)
     drv_map = _driver_number_to_code(year)
     code_to_num = {v: k for k, v in drv_map.items()}
     drv_num = code_to_num.get(driver)
@@ -1142,26 +1723,21 @@ def radio_transcript(gp: str, driver: str, lap: int, year: int = 2025):
     if rows.empty:
         raise HTTPException(404, detail=f"No radio for {driver} at lap {lap}")
 
-    tx_path = _transcript_cache_root() / str(year) / slug / "transcripts.json"
-    transcripts: dict = {}
-    if tx_path.exists():
-        try:
-            with open(tx_path, encoding="utf-8") as f:
-                transcripts = _json.load(f)
-        except Exception:
-            pass
+    radio_key, transcripts = _radio_transcript_lookup(year, slug)
 
     results = []
     for _, row in rows.iterrows():
-        audio_key = str(row.get("audio_path", "")).replace("\\", "/")
-        tx = transcripts.get(audio_key, {})
-        results.append({
-            "driver": driver,
-            "lap": lap,
-            "text": tx.get("text", "[no transcript available]"),
-            "duration_s": tx.get("duration_s"),
-            "audio_path": audio_key,
-        })
+        audio_key = radio_key(row, year, slug)
+        tx = transcripts.get(audio_key, {}) if audio_key else {}
+        results.append(
+            {
+                "driver": driver,
+                "lap": lap,
+                "text": tx.get("text", "[no transcript available]"),
+                "duration_s": tx.get("duration_s"),
+                "audio_path": audio_key,
+            }
+        )
 
     return {"messages": results}
 
@@ -1187,11 +1763,31 @@ class SimulateRequest(BaseModel):
     lap_range: Optional[tuple[int, int]] = None
     risk_tolerance: float = Field(0.5, ge=0.0, le=1.0)
     no_llm: bool = False
-    provider: str = Field("lmstudio", pattern="^(lmstudio|openai)$")
+    profile: Literal["rich", "fast"] = Field(
+        "rich", description="Online synthesis policy. no_llm overrides this selection."
+    )
+    provider: Optional[str] = Field(
+        None,
+        pattern="^(lmstudio|openai|chatgpt)$",
+        description="Provider assertion for LLM runs. It must match the backend configuration.",
+    )
     interval_s: float = Field(0.0, ge=0.0, le=10.0)
 
+    @field_validator("provider", mode="before")
+    @classmethod
+    def ignore_provider_when_disabled(cls, value: Any, info: ValidationInfo) -> Any:
+        """Skip provider validation when the request disables inference."""
+        return None if info.data.get("no_llm") else value
 
-@router.post("/simulate", dependencies=[Depends(rate_limit("simulate", capacity=3, per_minute=3))])
+
+@router.post(
+    "/simulate",
+    dependencies=[Depends(rate_limit("simulate", capacity=3, per_minute=3))],
+    responses={
+        409: {"description": "The requested provider differs from the backend process provider."},
+        503: {"description": "The backend requires an explicit provider for LLM simulations."},
+    },
+)
 def simulate(req: SimulateRequest):
     """Stream per-lap strategy decisions as Server-Sent Events.
 
@@ -1201,21 +1797,33 @@ def simulate(req: SimulateRequest):
     heartbeat comment is sent every 15 lap events so long runs survive proxy
     idle timeouts.
     """
-    from backend.services.simulation import SimConfig, simulate_race
+    try:
+        provider = resolve_simulation_provider(req.provider, no_llm=req.no_llm)
+        _resolve_race_dir(req.year, req.gp)
+        validate_radio_paths(req.year, req.gp)
+        from backend.services.simulation import SimConfig, simulate_race
+
+        config = SimConfig(**req.model_dump(exclude={"provider"}), provider=provider)
+        simulation = simulate_race(config)
+    except ProviderConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ProviderConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except InvalidGPError as exc:
+        raise HTTPException(400, detail="Unknown GP or unavailable race path.") from exc
 
     def event_stream():
-        config = SimConfig(**req.model_dump())
         lap_count = 0
         try:
-            for event in simulate_race(config):
+            for event in simulation:
                 yield f"data: {json.dumps(event, default=str)}\n\n"
                 if event.get("type") == "lap":
                     lap_count += 1
                     if lap_count % 15 == 0:
                         yield ":\n\n"
         except Exception as exc:
-            logger.error("Simulation stream failed: %s", exc, exc_info=True)
-            err = {"type": "error", "data": {"lap": 0, "message": str(exc)}}
+            logger.error("Simulation stream failed (%s)", type(exc).__name__)
+            err = {"type": "error", "data": {"lap": 0, "message": INTERNAL_ERROR}}
             yield f"data: {json.dumps(err)}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

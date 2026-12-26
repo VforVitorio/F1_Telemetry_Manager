@@ -1,19 +1,21 @@
 """Lap-by-lap race simulation generator for the SSE backend endpoint.
 
-This module mirrors the decision loop of ``scripts/run_simulation_cli.py`` but
-expresses it as a ``Generator[dict]`` so the backend can stream ``start``,
-``lap``, ``error`` and ``summary`` events to any SSE consumer (``curl``,
-Arcade, future dashboards). The CLI is the TFG's PMV and is left untouched
-on purpose — any primitive it relies on is either imported from the shared
-``src.agents`` / ``src.simulation`` packages or duplicated here with a
-pair-commit reminder.
+This module expresses the lap decision loop as a ``Generator[dict]`` so the backend
+can stream ``start``, ``lap``, ``error`` and ``summary`` events to any SSE consumer
+(``curl``, Arcade, future dashboards).
 
-Duplicated blocks reference the original CLI line ranges so a human keeping
-both copies in sync has a visible breadcrumb:
+**It no longer carries its own copy of the decision logic.** ``_run_no_llm_path``
+delegates to the shared engine (``src.strategy.inference.engine.run_lap``, ``no-llm``
+profile) and only adapts the result into the dict shape the SSE event builder expects.
 
-- ``_run_no_llm_path`` \u2194 ``scripts/run_simulation_cli.py`` L1383-L1551
-- guard-rail block \u2194 ``scripts/run_simulation_cli.py`` L1504-L1535
-  (implemented in the neighbouring ``guard_rails`` module)
+It used to be a hand-synced duplicate of the CLI's ``_run_no_llm`` body, alongside a
+``guard_rails`` module duplicating the CLI's guard-rail block, both carrying "keep
+these in sync by hand" breadcrumbs. They drifted, exactly as #166 proved they would:
+the copy unpacked two values from a three-value helper (so every routed lap raised,
+and N28/N30 were paid for and then discarded), it dropped the ``sc_currently_active``
+routing argument, and its fallback stubs invented readings when a provider was
+unreachable. Deleting the copy is what makes this surface inherit engine fixes
+instead of missing every one of them.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Generator, Optional
+from typing import TYPE_CHECKING, Any, Generator, Literal, Optional
 
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
@@ -35,20 +37,21 @@ from pydantic import BaseModel, ConfigDict, Field
 # module is loaded standalone (smoke tests, MCP tools) without the FastAPI
 # startup path having injected ``_REPO_ROOT`` first.
 # ---------------------------------------------------------------------------
+from backend.core.config import ProviderConfigurationError, resolve_simulation_provider
+from backend.core.gp_paths import resolve_race_dir, validate_gp_name, validate_radio_paths
 from backend.core.paths import get_data_root, get_repo_root
+from backend.core.public_errors import INTERNAL_ERROR
 
 _REPO_ROOT = get_repo_root()
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from src.agents.strategy_orchestrator import (  # noqa: E402
-    RaceState,
-    run_strategy_orchestrator_from_state,
-)
+from backend.utils.laps_cache import get_laps_df  # noqa: E402
 from src.simulation.replay_engine import RaceReplayEngine  # noqa: E402
+from src.strategy.inference.decision_memory import DecisionMemory  # noqa: E402
 
-from backend.services.simulation.guard_rails import apply_guard_rails  # noqa: E402
-from backend.utils.race_state_builder import build_race_state  # noqa: E402
+if TYPE_CHECKING:
+    from src.agents.strategy_orchestrator import RaceState
 
 logger = logging.getLogger(__name__)
 
@@ -64,9 +67,12 @@ ACTION_LITERALS = ("STAY_OUT", "PIT_NOW", "UNDERCUT", "OVERCUT", "ALERT", "DNF",
 class SimConfig:
     """Inputs required to drive one simulation run end-to-end.
 
-    ``driver2`` is an optional rival code the caller wants tracked explicitly
-    in the gap stats of the final summary — independent of the generic
-    ``rivals`` list that the state manager already emits per lap.
+    ``driver2`` is an optional rival code carried in from ``SimulateRequest``.
+    **Nothing in this module reads it any more.** It used to reach the SSE
+    stream as ``StartEvent.driver2``, which no consumer rendered, and the only
+    other reader is ``_driver2_gap`` below, which nothing calls. It stays
+    because it is public request surface and removing it is an API decision,
+    not a cleanup; the dead helper is tracked separately.
 
     ``interval_s`` is the artificial pause between ``lap`` events. The CLI
     uses this to give Rich panels enough wall-clock time to render; for SSE
@@ -82,8 +88,9 @@ class SimConfig:
     lap_range: Optional[tuple[int, int]] = None
     risk_tolerance: float = 0.5
     no_llm: bool = False
-    provider: str = "lmstudio"
+    provider: Optional[str] = None
     interval_s: float = 0.0
+    profile: Literal["rich", "fast"] = "rich"
 
 
 class StartEvent(BaseModel):
@@ -97,13 +104,12 @@ class StartEvent(BaseModel):
     gp: str
     year: int
     driver: str
-    driver2: Optional[str] = None
     team: str
     lap_start: int
     lap_end: int
     total_laps: int
     no_llm: bool
-    provider: str
+    provider: str | None
     timestamp: str
 
 
@@ -133,8 +139,18 @@ class LapDecision(BaseModel):
     pit_lap_target: Optional[int] = None
     compound_next: Optional[str] = None
     undercut_target: Optional[str] = None
-    agent_alerts: list[str] = Field(default_factory=list)
     guardrail_reason: Optional[str] = None
+    # What the orchestrator was told about its own previous calls on THIS lap, and
+    # whether the call it then made differs from the one before it.
+    #
+    # These exist because the memory block changes decisions and leaves no trace in
+    # `reasoning`: under a Safety Car it flipped the call on 8 of 8 runs and none of
+    # the 8 mentioned the prior plan. Asking the model to narrate it was measured and
+    # made things worse (8/8 -> 0/8), so the explanation has to be the deterministic
+    # INPUT, carried here. `None` on the no-llm branch and on the first lap of a race,
+    # which are the two cases where there is genuinely no block.
+    memory_block: Optional[str] = None
+    plan_changed: bool = False
 
 
 class ErrorEvent(BaseModel):
@@ -179,18 +195,6 @@ class RunSummary(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _set_provider_env(provider: str) -> None:
-    """Propagate the LLM provider choice to the orchestrator singleton.
-
-    The orchestrator reads ``F1_LLM_PROVIDER`` the first time it builds its
-    structured-output client (see ``strategy_orchestrator._get_orchestrator_llm``),
-    so setting it here before any agent call is enough. This is a process-wide
-    side effect \u2014 callers running multiple providers concurrently need their
-    own process isolation.
-    """
-    os.environ["F1_LLM_PROVIDER"] = provider
-
-
 def _data_root() -> Path:
     """Return the data root used by the CLI and every backend component.
 
@@ -201,47 +205,33 @@ def _data_root() -> Path:
     return get_data_root()
 
 
-_laps_df_cache: dict[int, pd.DataFrame] = {}
-
-
 def _load_laps_df(year: int) -> pd.DataFrame:
-    """Load (and memoise) the featured laps parquet for ``year``.
+    """Load the featured laps frame for ``year``, augmented and memoised.
 
-    Kept as a small module-local cache (with raise-on-missing semantics the
-    simulator relies on) rather than importing ``backend.utils.laps_cache``.
+    Routes through ``backend.utils.laps_cache``, which memoises per year AND restores
+    ``Time_s`` / ``TrackStatus`` from the raw per-race parquet (#447). This used to be
+    a module-local ``read_parquet`` cache kept deliberately separate from that loader,
+    which meant every #447-style repair reached the API and skipped ``/simulate``:
+    without ``Time_s``, N11's overtake gap silently degrades to a lap-time delta (#465).
+
+    ``get_laps_df`` returns ``None`` when the parquet is missing; the simulator wants a
+    hard failure with a message that says what to run, and it is also driven outside
+    HTTP (MCP tools, smoke tests), so ``require_laps_df``'s ``HTTPException`` is the
+    wrong shape here. Hence the local raise rather than the local cache.
     """
-    if year in _laps_df_cache:
-        return _laps_df_cache[year]
-    path = _data_root() / "processed" / f"laps_featured_{year}.parquet"
-    if not path.exists():
+    df = get_laps_df(year)
+    if df is None:
+        path = _data_root() / "processed" / f"laps_featured_{year}.parquet"
         raise FileNotFoundError(
             f"Featured laps parquet not found: {path}. "
             "Run the build pipeline or populate data/processed/."
         )
-    df = pd.read_parquet(path)
-    _laps_df_cache[year] = df
     return df
 
 
 def _resolve_race_dir(year: int, gp: str) -> Path:
     """Locate the per-race folder that ``RaceReplayEngine`` consumes."""
-    return _data_root() / "raw" / str(year) / gp
-
-
-def _compute_gap_ahead(lap_state: dict[str, Any]) -> float:
-    """Gap in seconds to the car directly ahead of our driver, or 0 if none.
-
-    Mirrors the CLI's derivation at ``scripts/run_simulation_cli.py`` L1354-1358
-    but kept inline here because the two copies are short and intentionally
-    decoupled.
-    """
-    driver_st = lap_state.get("driver", {})
-    rivals = lap_state.get("rivals", [])
-    our_pos = driver_st.get("position", 99)
-    car_ahead = next((r for r in rivals if r.get("position") == our_pos - 1), None)
-    if not car_ahead:
-        return 0.0
-    return abs(car_ahead.get("interval_to_driver_s") or 0.0)
+    return resolve_race_dir(year, gp)
 
 
 def _driver2_gap(lap_state: dict[str, Any], driver2: Optional[str]) -> Optional[float]:
@@ -258,51 +248,123 @@ def _driver2_gap(lap_state: dict[str, Any], driver2: Optional[str]) -> Optional[
     return None
 
 
+def _lap_skip_reason(driver_st: dict[str, Any]) -> Optional[str]:
+    """Reason this lap must skip the pipeline, or None when it is safe to build.
+
+    Mirrors the two guards the CLI PMV applies before building a RaceState
+    (scripts/run_simulation_cli.py L1551-1584):
+
+    - DNF: ``RaceStateManager.get_driver_state`` returns an empty dict once the
+      driver retires, so an empty ``driver`` state means the car is out.
+    - Incomplete lap: FastF1 lands a NaN position / tyre_life / lap_time on some
+      opening laps (RSM emits them as None). A None position would be coerced
+      into a searchable number and a None lap_time into a physically impossible
+      pace delta.
+
+    Without this guard ``_local_build_race_state`` fabricates a P10 MEDIUM car
+    for a retired driver and the loop emits a lap event (and pays for the
+    pipeline) every remaining lap (#441).
+    """
+    if not driver_st:
+        return "DNF"
+    if driver_st.get("position") is None:
+        return "incomplete lap (position is None)"
+    if driver_st.get("tyre_life") is None:
+        return "incomplete lap (tyre_life is None)"
+    if driver_st.get("lap_time_s") is None:
+        return "incomplete lap (lap_time is None)"
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Race state + decision pipeline
 # ---------------------------------------------------------------------------
+
+
+def _build_rcm_feed(year: int, gp: str, laps_df: pd.DataFrame):
+    """Build the (RadioPipelineRunner, RaceControlStateTracker) pair for the SC override.
+
+    RCM only: ``disable_transcription`` keeps Whisper out of the streaming path, since the
+    Safety Car override reads the pre-parsed rcm.parquet, not radio transcripts. Returns
+    ``(None, None)`` when the corpus is unavailable, so the caller degrades to no RCM
+    rather than failing the stream (the pre-#459 behaviour).
+    """
+    try:
+        from src.nlp.radio_runner import RadioPipelineRunner
+        from src.nlp.rcm_state import RaceControlStateTracker
+    except Exception as exc:  # noqa: BLE001 - radio deps optional; degrade to no RCM
+        logger.warning(
+            "Radio/RCM deps unavailable (%s): SSE runs without the SC override",
+            type(exc).__name__,
+        )
+        return None, None
+    try:
+        runner = RadioPipelineRunner(
+            year=year,
+            gp_name=gp,
+            laps_df=laps_df,
+            data_root=_data_root(),
+            disable_transcription=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - corpus optional; degrade to no RCM
+        logger.warning("Radio/RCM corpus unavailable for %s %d (%s)", gp, year, type(exc).__name__)
+        return None, None
+    return runner, RaceControlStateTracker()
+
+
+def _rcm_events_for_lap(runner, tracker, lap: int) -> list[dict]:
+    """RCM events in force at *lap*, feeding the stateful tracker one lap forward.
+
+    Appends a synthetic SAFETY CAR DEPLOYED when a neutralisation is still in force but
+    the lap carried no fresh message (the tracker owns that rule; do not re-derive it
+    from TrackStatus here). Empty list when the corpus is missing.
+    """
+    if runner is None or tracker is None:
+        return []
+    try:
+        _radios, rcm = runner.radios_for_lap(lap)
+    except Exception as exc:  # noqa: BLE001 - a bad lap just means no RCM this lap
+        logger.warning("radios_for_lap(%d) failed (%s)", lap, type(exc).__name__)
+        return []
+    tracker.ingest(lap, rcm)
+    events = list(rcm)
+    if tracker.should_inject(lap):
+        events.append(tracker.synthetic_event())
+    return events
 
 
 def _local_build_race_state(
     lap_state: dict[str, Any],
     prev_lap_time: float,
     risk_tolerance: float,
+    rcm_events: list[dict] | None = None,
 ) -> RaceState:
-    """Thin wrapper over the shared ``build_race_state`` helper.
+    """Thin wrapper over the canonical ``build_race_state`` (#784/#786).
 
-    Computes ``gap_ahead_s`` from the rivals list and ``pace_delta_s`` against
-    the previous lap's time so downstream agents get realistic inputs (the
-    shared helper only handles static ``lap_state`` fields).
+    ``gap_ahead_s`` is deliberately NOT passed: ``None``-means-compute lets the
+    canonical builder derive the positional car-ahead gap itself, which is what
+    absorbed this module's ``_compute_gap_ahead`` copy — the fourth duplicate of
+    the same rivals-list lookup, including the #633 unknown-vs-zero distinction.
+
+    ``pace_delta_s`` stays pinned at 0.0, the schema's documented neutral (#750),
+    to keep this lap's behaviour unchanged by #786. The canonical builder CAN now
+    derive the rival-relative delta when passed ``None``; switching this surface
+    to that is a real behavioural change to the prompt and belongs to its own
+    decision, not to the gap-copy deletion.
+
+    ``rcm_events`` carries the lap's Race Control messages so N27 can see a
+    deployed Safety Car. Without it the stream returned STAY_OUT on every SC lap
+    even with the bunching plain in the lap times, because the RaceState reached
+    the agents with an empty ``rcm_events`` (#459).
     """
-    driver_st = lap_state.get("driver", {})
-    cur_lap_time = driver_st.get("lap_time_s") or 0.0
-    pace_delta = cur_lap_time - prev_lap_time if prev_lap_time else 0.0
+    from backend.utils.race_state_builder import build_race_state
+
     return build_race_state(
         lap_state,
-        gap_ahead_s=_compute_gap_ahead(lap_state),
-        pace_delta_s=pace_delta,
+        pace_delta_s=0.0,
         risk_tolerance=risk_tolerance,
+        rcm_events=rcm_events,
     )
-
-
-def _is_llm_unavailable(exc: Exception) -> bool:
-    """Detect the "LLM backend is down" family of errors.
-
-    Mirrors the CLI helper of the same name: matches OpenAI/LM-Studio
-    connection errors, timeouts and langchain wrappers so that ``_run_no_llm``
-    can substitute deterministic stubs instead of letting the whole lap blow
-    up. Covers both ``openai.APIConnectionError`` and the more generic
-    ``ConnectionError`` raised by aiohttp when LM Studio is not running.
-    """
-    name = type(exc).__name__
-    msg = str(exc).lower()
-    if name in {"APIConnectionError", "APITimeoutError", "ConnectionError"}:
-        return True
-    if "connection" in msg and ("refused" in msg or "error" in msg or "reset" in msg):
-        return True
-    if "timeout" in msg or "unreachable" in msg:
-        return True
-    return False
 
 
 def _run_no_llm_path(
@@ -310,135 +372,59 @@ def _run_no_llm_path(
     lap_state: dict[str, Any],
     laps_df: pd.DataFrame,
 ) -> dict[str, Any]:
-    """ML-only decision path \u2014 duplicate of ``_run_no_llm`` at CLI L1383-L1551.
+    """ML-only decision path — a thin adapter over the shared engine.
 
-    The private orchestrator helpers (``_decide_agents_to_call``,
-    ``_run_conditional_agents``, ``_run_mc_simulation``) are imported by the
-    CLI too, so reusing them here preserves parity without coupling to the
-    CLI module. Each sub-agent call is wrapped in ``_safe_call`` so that
-    when LM Studio / OpenAI is unreachable we substitute deterministic stubs
-    (pace/tire/situation/radio) rather than abort the whole lap. The pit
-    agent degrades to ``None`` by the same mechanism.
+    This used to be a hand-maintained copy of the CLI's ``_run_no_llm`` body, and it
+    had drifted in three ways that all silently degraded the stream:
+
+    * It unpacked two values from ``_run_conditional_agents``, which returns three. The
+      ValueError fired on EVERY routed lap and was swallowed by a bare ``except``, so
+      N28 and N30 ran (paying for LLM and Qdrant calls) and their results were thrown
+      away. On a path whose whole point is not to use an LLM.
+    * It called ``_decide_agents_to_call`` without ``sc_currently_active``, so the SC
+      routing added for the Qatar fix never reached this surface.
+    * Its ``_safe_call`` stubs substituted invented readings (a 90.0 s lap, a 20-lap
+      cliff) when the provider was unreachable and presented them as a decision. The
+      engine's no-LLM profile builds no LLM clients at all, so there is nothing to
+      degrade from and nothing to invent.
+
+    Delegating means ``/simulate`` finally inherits the engine's fixes instead of
+    skipping every one of them: the per-GP scoping, the SC coherence rail, the pit
+    sentinels, the fuel baseline. The dict shape is kept because the SSE event builder
+    branches on it; only the body is gone.
+
+    Returns the same keys as before, so ``_result_to_decision`` is untouched.
     """
-    from src.agents.pace_agent import PaceOutput, run_pace_agent_from_state
-    from src.agents.race_situation_agent import (
-        RaceSituationOutput,
-        run_race_situation_agent_from_state,
-    )
-    from src.agents.radio_agent import RadioOutput, run_radio_agent_from_state
-    from src.agents.strategy_orchestrator import (
-        _decide_agents_to_call,
-        _run_conditional_agents,
-        _run_mc_simulation,
-    )
-    from src.agents.tire_agent import TireOutput, run_tire_agent_from_state
+    from src.strategy.inference.engine import run_lap
 
-    def _safe_call(fn, *args, stub):
-        try:
-            return fn(*args)
-        except Exception as exc:
-            if _is_llm_unavailable(exc):
-                return stub
-            raise
-
-    pace_stub = PaceOutput(
-        lap_time_pred=90.0,
-        delta_vs_prev=0.0,
-        delta_vs_median=0.0,
-        ci_p10=88.0,
-        ci_p90=92.0,
-        reasoning="[stub \u2014 LLM unreachable]",
+    rec, agent_outputs, _timings = run_lap(
+        race_state, laps_df, lap_state, profile="no-llm", return_agent_outputs=True
     )
-    tire_stub = TireOutput(
-        compound=race_state.compound,
-        current_tyre_life=race_state.tyre_life,
-        deg_rate=0.05,
-        laps_to_cliff_p10=20.0,
-        laps_to_cliff_p50=25.0,
-        laps_to_cliff_p90=30.0,
-        gp_name="",
-        reasoning="[stub \u2014 LLM unreachable]",
-    )
-    sit_stub = RaceSituationOutput(
-        overtake_prob=0.1,
-        sc_prob_3lap=0.05,
-        reasoning="[stub \u2014 LLM unreachable]",
-    )
-    radio_stub = RadioOutput(
-        radio_events=[],
-        rcm_events=[],
-        alerts=[],
-        reasoning="[stub \u2014 LLM unreachable]",
-        corrections=[],
-    )
-
-    pace_out = _safe_call(run_pace_agent_from_state, lap_state, stub=pace_stub)
-    tire_out = _safe_call(run_tire_agent_from_state, lap_state, laps_df, stub=tire_stub)
-    sit_out = _safe_call(run_race_situation_agent_from_state, lap_state, laps_df, stub=sit_stub)
-
-    radio_msgs = list(race_state.radio_msgs)
-    rcm_events = list(race_state.rcm_events)
-    radio_out = _safe_call(
-        run_radio_agent_from_state,
-        {**lap_state, "lap": race_state.lap, "radio_msgs": radio_msgs, "rcm_events": rcm_events},
-        laps_df,
-        stub=radio_stub,
-    )
-
-    alerts = list(radio_out.alerts) if radio_out else []
-    active = _decide_agents_to_call(
-        tire_out.warning_level if tire_out else "OK",
-        sit_out.sc_prob_3lap if sit_out else 0.0,
-        alerts,
-    )
-
-    try:
-        pit_out, rag_text = _run_conditional_agents(
-            active, lap_state, tire_out, sit_out, race_state, laps_df
-        )
-    except Exception as exc:
-        logger.warning("Conditional agents failed on lap %s: %s", race_state.lap, exc)
-        pit_out, rag_text = None, ""
-    rag_text = rag_text or ""
-
-    mc = _run_mc_simulation(
-        pace_out,
-        tire_out,
-        sit_out,
-        pit_out,
-        alpha=race_state.risk_tolerance,
-    )
-    best = max(mc, key=lambda k: mc[k]["score"])
-
-    cliff_p10 = getattr(tire_out, "laps_to_cliff_p10", None)
-    cliff_p10 = float(cliff_p10) if cliff_p10 is not None else 99.0
-    best, guardrail_reason = apply_guard_rails(
-        action=best,
-        lap=race_state.lap,
-        total_laps=race_state.total_laps,
-        compound=race_state.compound,
-        tyre_life=race_state.tyre_life,
-        cliff_p10=cliff_p10,
-    )
-
-    reasoning = "[no-llm mode \u2014 LLM synthesis skipped]"
-    if guardrail_reason:
-        reasoning = f"[no-llm mode] {guardrail_reason}"
+    outputs = agent_outputs or {}
 
     return {
-        "action": best,
-        "reasoning": reasoning,
-        "confidence": 0.0,
-        "scenario_scores": {k: round(float(v["score"]), 3) for k, v in mc.items()},
-        "regulation_context": "",
-        "guardrail_reason": guardrail_reason,
-        "_pit_out": pit_out,
-        "_tire_out": tire_out,
-        "_sit_out": sit_out,
-        "_pace_out": pace_out,
-        "_radio_out": radio_out,
-        "_rag_text": rag_text,
-        "_active_agents": set(active),
+        "action": rec.action,
+        "reasoning": rec.reasoning,
+        "confidence": rec.confidence,
+        # The engine hands back the raw MC dict ({scenario: {"score": ..., ...}}), the
+        # same shape the old body flattened here. _coerce_scenario_scores downstream
+        # accepts either, but flatten anyway to keep the emitted contract unchanged.
+        #
+        # A null score means the candidate was not offered at all — the projection MC
+        # marks a candidate ineligible when it has no valid target, rather than handing
+        # it a number it did not earn. Such a candidate is OMITTED here: an absent key
+        # cannot be mistaken for a score, whereas coercing it would either crash on
+        # float(None) or, worse, quietly render as 0.0 and look like a real result.
+        "scenario_scores": _coerce_scenario_scores(rec.scenario_scores),
+        "regulation_context": rec.regulation_context or "",
+        "guardrail_reason": outputs.get("guardrail_reason"),
+        "_pit_out": outputs.get("pit_out"),
+        "_tire_out": outputs.get("tire_out"),
+        "_sit_out": outputs.get("situation_out"),
+        "_pace_out": outputs.get("pace_out"),
+        "_radio_out": outputs.get("radio_out"),
+        "_rag_text": outputs.get("rag") or "",
+        "_active_agents": set(outputs.get("active") or []),
     }
 
 
@@ -447,6 +433,12 @@ def _coerce_scenario_scores(raw: Any) -> dict[str, float]:
     a simple ``{scenario: float}`` dict. Both shapes show up in the wild:
     ``_run_mc_simulation`` returns the nested form, while the orchestrator
     re-attaches it post-synthesis and other code paths sometimes pre-flatten.
+
+    A candidate whose score is ``None`` is dropped rather than defaulted. The
+    projection MC emits that for a candidate it refused to score — an undercut
+    with no reachable target, an overcut with nobody in the pit lane — and the
+    one thing that must never happen is for it to reach a chart as 0.0, which
+    reads as a real, merely unattractive option.
     """
     if not isinstance(raw, dict):
         return {}
@@ -455,10 +447,10 @@ def _coerce_scenario_scores(raw: Any) -> dict[str, float]:
         if isinstance(val, dict):
             score = val.get("score")
             if score is not None:
-                flat[key] = float(score)
+                flat[key] = round(float(score), 3)
         else:
             try:
-                flat[key] = float(val)
+                flat[key] = round(float(val), 3)
             except (TypeError, ValueError):
                 continue
     return flat
@@ -469,6 +461,8 @@ def _parse_lap_decision(
     race_state: RaceState,
     lap_state: dict[str, Any],
     lap_time_s: Optional[float],
+    memory_block: Optional[str] = None,
+    plan_changed: bool = False,
 ) -> LapDecision:
     """Normalise the heterogeneous result shape into a ``LapDecision``.
 
@@ -476,8 +470,12 @@ def _parse_lap_decision(
     LLM path returns a ``StrategyRecommendation`` Pydantic object. We branch
     on ``isinstance(result, dict)`` \u2014 the same pattern the CLI uses \u2014 to pull
     the 15 common fields without assuming either shape.
+
+    ``memory_block`` and ``plan_changed`` are passed in rather than derived here:
+    the block is what the orchestrator was shown BEFORE it decided, so it cannot
+    be recovered from the result, and the caller is the only place that holds it.
+    Both default to the no-memory case, which keeps the no-llm branch unchanged.
     """
-    agent_alerts: list[str] = []
     guardrail_reason: Optional[str] = None
 
     if isinstance(result, dict):
@@ -491,15 +489,6 @@ def _parse_lap_decision(
         pit_lap_target = getattr(pit_out, "recommended_lap", None)
         compound_next = getattr(pit_out, "compound_recommendation", None)
         undercut_target = getattr(pit_out, "undercut_target", None)
-        radio_out = result.get("_radio_out")
-        if radio_out is not None:
-            raw_alerts = getattr(radio_out, "alerts", []) or []
-            agent_alerts = [
-                str(a.get("intent") or a.get("event_type") or "alert")
-                if isinstance(a, dict)
-                else str(a)
-                for a in raw_alerts
-            ]
         guardrail_reason = result.get("guardrail_reason")
     else:
         action = str(getattr(result, "action", "ERROR"))
@@ -518,7 +507,13 @@ def _parse_lap_decision(
         tyre_life=race_state.tyre_life,
         position=race_state.position,
         lap_time_s=lap_time_s,
-        gap_ahead_s=race_state.gap_ahead_s,
+        # The SSE wire keeps float: Arcade consumes this stream and its
+        # renderers are mid-audit, so 0.0 stays the wire's absent-marker -
+        # applied AT THE BOUNDARY only. The RaceState underneath, and the
+        # prompt built from it, carry the honest None (#878). A no-op until
+        # the builder starts emitting None; without it, that day every
+        # leader lap raises ValidationError here.
+        gap_ahead_s=race_state.gap_ahead_s if race_state.gap_ahead_s is not None else 0.0,
         action=action,
         confidence=confidence,
         reasoning=reasoning,
@@ -528,8 +523,9 @@ def _parse_lap_decision(
         pit_lap_target=pit_lap_target,
         compound_next=compound_next,
         undercut_target=undercut_target,
-        agent_alerts=agent_alerts,
         guardrail_reason=guardrail_reason,
+        memory_block=memory_block,
+        plan_changed=plan_changed,
     )
 
 
@@ -607,9 +603,17 @@ def _accumulate(
     # confidence so best/worst still track something meaningful.
     score = decision.scenario_scores.get(decision.action, decision.confidence)
     if score > state.best_decision["score"]:
-        state.best_decision = {"lap": decision.lap_number, "score": float(score), "action": decision.action}
+        state.best_decision = {
+            "lap": decision.lap_number,
+            "score": float(score),
+            "action": decision.action,
+        }
     if score < state.worst_decision["score"]:
-        state.worst_decision = {"lap": decision.lap_number, "score": float(score), "action": decision.action}
+        state.worst_decision = {
+            "lap": decision.lap_number,
+            "score": float(score),
+            "action": decision.action,
+        }
 
     if isinstance(result, dict):
         if result.get("_pit_out") is not None:
@@ -632,9 +636,35 @@ def _top_tokens(blob: list[str], top_n: int = 10) -> dict[str, int]:
     """
     from collections import Counter
 
-    stop = {"the", "a", "an", "of", "to", "in", "on", "is", "and", "for",
-            "with", "this", "that", "it", "as", "by", "at", "be", "or",
-            "are", "was", "were", "but", "not", "our", "we", "you"}
+    stop = {
+        "the",
+        "a",
+        "an",
+        "of",
+        "to",
+        "in",
+        "on",
+        "is",
+        "and",
+        "for",
+        "with",
+        "this",
+        "that",
+        "it",
+        "as",
+        "by",
+        "at",
+        "be",
+        "or",
+        "are",
+        "was",
+        "were",
+        "but",
+        "not",
+        "our",
+        "we",
+        "you",
+    }
     counter: Counter[str] = Counter()
     for line in blob:
         for tok in line.lower().split():
@@ -671,8 +701,16 @@ def _finalize_summary(
         "max": max(gaps) if gaps else 0.0,
     }
 
-    best = state.best_decision if state.best_decision["action"] else {"lap": 0, "score": 0.0, "action": ""}
-    worst = state.worst_decision if state.worst_decision["action"] else {"lap": 0, "score": 0.0, "action": ""}
+    best = (
+        state.best_decision
+        if state.best_decision["action"]
+        else {"lap": 0, "score": 0.0, "action": ""}
+    )
+    worst = (
+        state.worst_decision
+        if state.worst_decision["action"]
+        else {"lap": 0, "score": 0.0, "action": ""}
+    )
 
     return RunSummary(
         status={"ok_laps": state.ok_laps, "error_laps": state.error_laps},
@@ -714,19 +752,28 @@ def _finalize_summary(
 
 
 def simulate_race(config: SimConfig) -> Generator[dict[str, Any], None, None]:
+    """Validate the configured provider before returning the deferred event stream."""
+    provider = resolve_simulation_provider(config.provider, no_llm=config.no_llm)
+    if not config.no_llm and config.profile == "fast":
+        from importlib.util import find_spec
+
+        if find_spec("src.strategy.inference.fast") is None:
+            raise ProviderConfigurationError("Update the strategy engine to enable fast inference.")
+    return _simulate_race(config, provider)
+
+
+def _simulate_race(config: SimConfig, provider: str | None) -> Generator[dict[str, Any], None, None]:
     """Yield a ``start`` event, one ``lap`` per lap, and a closing ``summary``.
 
-    The generator is exception-safe at the lap level: a per-lap failure emits
-    an ``error`` event and the loop continues, so Arcade can keep animating
-    with a ``waiting`` state rather than tearing down the session. A failure
-    in setup (missing parquet, unreadable race dir) propagates instead \u2014 the
-    endpoint wraps those as a final ``error`` frame before closing.
+    A per-lap failure emits an ``error`` event. A terminal ChatGPT plan error
+    ends the lap loop and emits the summary for the run so far. Other lap
+    failures allow the simulation to continue. Setup failures propagate to the
+    endpoint, which emits a final ``error`` frame before closing.
     """
-    _set_provider_env(config.provider)
-
-    laps_df = _load_laps_df(config.year)
-
     race_dir = _resolve_race_dir(config.year, config.gp)
+    config.gp = validate_gp_name(config.gp)
+    validate_radio_paths(config.year, config.gp)
+    laps_df = _load_laps_df(config.year)
     if not race_dir.exists():
         raise FileNotFoundError(f"Race directory not found: {race_dir}")
 
@@ -740,19 +787,26 @@ def simulate_race(config: SimConfig) -> Generator[dict[str, Any], None, None]:
     lap_start = config.lap_range[0] if config.lap_range else 1
     lap_end = config.lap_range[1] if config.lap_range else total_laps
 
+    if not config.no_llm and os.getenv("F1_STRAT_COMPUTE_WARMUP") == "1":
+        try:
+            from src.strategy.startup import prewarm_models
+
+            prewarm_models(config.profile, warm_nlp=False, compute=True)
+        except Exception as exc:
+            logger.warning("Compute warmup failed (%s), retrying on demand", type(exc).__name__)
+
     yield {
         "type": "start",
         "data": StartEvent(
             gp=config.gp,
             year=config.year,
             driver=config.driver,
-            driver2=config.driver2,
             team=config.team,
             lap_start=lap_start,
             lap_end=lap_end,
             total_laps=total_laps,
             no_llm=config.no_llm,
-            provider=config.provider,
+            provider=provider,
             timestamp=datetime.now(timezone.utc).isoformat(),
         ).model_dump(),
     }
@@ -762,20 +816,68 @@ def simulate_race(config: SimConfig) -> Generator[dict[str, Any], None, None]:
     laps_processed = 0
     sim_start = time.monotonic()
 
+    # Race Control feed for the Safety Car override (#459). RCM only, no Whisper: the
+    # override needs the pre-parsed rcm.parquet, not radio transcription, and this is a
+    # streaming path. A stateful tracker is fed each lap in order (O(n), unlike the
+    # endpoint's replay-from-lap-1 helper) and re-asserts an active SC on laps whose RCM
+    # window carries no fresh deploy message, mirroring the arcade's SimConnector. A
+    # missing corpus degrades to no RCM, exactly the pre-fix behaviour.
+    rcm_runner, sc_tracker = _build_rcm_feed(config.year, config.gp, laps_df)
+
+    # One DecisionMemory per race, same lifetime and shape as sc_tracker above.
+    # A new stream starts with empty history and no previous synthesis.
+    decision_memory = DecisionMemory()
+
     for lap_state in engine.replay():
         lap_num = lap_state.get("lap_number", 0)
         if lap_num < lap_start or lap_num > lap_end:
             continue
 
+        # DNF + incomplete-lap guard (mirrors the CLI, run_simulation_cli.py
+        # L1551-1584). Without it _local_build_race_state defaults an empty
+        # driver state to a P10 MEDIUM car and the loop keeps emitting lap
+        # events (paying for the pipeline) for a car that retired (#441).
+        skip_reason = _lap_skip_reason(lap_state.get("driver", {}))
+        if skip_reason is not None:
+            logger.info("Lap %s skipped (%s): no strategy pipeline call", lap_num, skip_reason)
+            continue
+
         try:
-            race_state = _local_build_race_state(lap_state, prev_lap_time, config.risk_tolerance)
+            rcm_events = _rcm_events_for_lap(rcm_runner, sc_tracker, lap_num)
+            race_state = _local_build_race_state(
+                lap_state, prev_lap_time, config.risk_tolerance, rcm_events=rcm_events
+            )
+            memory_block: Optional[str] = None
+            plan_changed = False
             if config.no_llm:
                 result = _run_no_llm_path(race_state, lap_state, laps_df)
             else:
-                result = run_strategy_orchestrator_from_state(race_state, laps_df, lap_state)
+                # Capture history before the engine advances this simulation's cadence.
+                memory_block = decision_memory.block()
+                from src.strategy.inference.engine import run_lap
+
+                result, _agent_outputs, _timings = run_lap(
+                    race_state, laps_df, lap_state, profile=config.profile, memory=decision_memory
+                )
+                # Recorded from the StrategyRecommendation itself, not from the
+                # LapDecision built below: the DTO drops contingencies entirely and
+                # this is the branch where pit_lap_target comes from the LLM rather
+                # than N28, so a DTO-sourced record would mean something different
+                # than the same field on the no-llm branch (see DecisionMemory's
+                # docstring). The no-llm branch above never reaches this call, so
+                # only online profiles record this history.
+                decision_memory.record(lap_num, result)
+                plan_changed = decision_memory.last_call_changed()
 
             lap_time_s = lap_state.get("driver", {}).get("lap_time_s")
-            decision = _parse_lap_decision(result, race_state, lap_state, lap_time_s)
+            decision = _parse_lap_decision(
+                result,
+                race_state,
+                lap_state,
+                lap_time_s,
+                memory_block=memory_block,
+                plan_changed=plan_changed,
+            )
             _accumulate(state, decision, result)
 
             yield {"type": "lap", "data": decision.model_dump()}
@@ -784,12 +886,17 @@ def simulate_race(config: SimConfig) -> Generator[dict[str, Any], None, None]:
                 prev_lap_time = float(lap_time_s)
             laps_processed += 1
         except Exception as exc:
-            logger.exception("Simulation error on lap %s", lap_num)
+            logger.error("Simulation failed on lap %s (%s)", lap_num, type(exc).__name__)
             state.error_laps += 1
             yield {
                 "type": "error",
-                "data": ErrorEvent(lap=lap_num, message=str(exc)).model_dump(),
+                "data": ErrorEvent(lap=lap_num, message=INTERNAL_ERROR).model_dump(),
             }
+            if provider == "chatgpt":
+                from src.agents.strategy_orchestrator import is_terminal_plan_error
+
+                if is_terminal_plan_error(exc):
+                    break
 
         if config.interval_s > 0:
             time.sleep(config.interval_s)

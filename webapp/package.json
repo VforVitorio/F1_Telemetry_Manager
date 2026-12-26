@@ -1,7 +1,7 @@
 {
   "name": "f1-webapp",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.10.6",
   "type": "module",
   "description": "F1 StratLab telemetry SPA (React + Vite), Streamlit replacement, migration epic #25",
   "scripts": {
@@ -14,7 +14,8 @@
     "test:watch": "vitest",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "gen:api": "openapi-typescript http://localhost:8000/openapi.json -o src/lib/api/schema.ts"
+    "gen:api": "openapi-typescript http://localhost:8000/openapi.json -o src/lib/api/schema.ts",
+    "postinstall": "node ./patch-hyparquet-rle.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.2.8",
@@ -37,8 +38,10 @@
     "echarts": "^6.1.0",
     "echarts-for-react": "^3.0.6",
     "eventsource-parser": "^3.1.0",
+    "hyparquet": "^1.26.2",
     "lucide-react": "^1.24.0",
     "openapi-fetch": "^0.17.0",
+    "papaparse": "^5.7.2",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "react-markdown": "^10.1.0",
@@ -51,6 +54,7 @@
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@types/node": "^24.13.2",
+    "@types/papaparse": "^5.5.2",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.3",
@@ -58,8 +62,17 @@
     "openapi-typescript": "^7.13.0",
     "oxlint": "^1.71.0",
     "prettier": "^3.9.5",
-    "typescript": "~6.0.2",
-    "vite": "^8.1.1",
-    "vitest": "^4.1.10"
+    "typescript": "~5.9.3",
+    "vite": "^8.1.6",
+    "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "seroval": "^1.6.11",
+    "brace-expansion": "2.1.7",
+    "js-yaml": "4.3.2",
+    "nanoid": "3.3.18",
+    "postcss": "8.5.23",
+    "source-map-js": "1.2.2",
+    "undici": "7.30.1"
   }
 }

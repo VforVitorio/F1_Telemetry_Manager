@@ -2,16 +2,10 @@
 
 Why this exists
 ---------------
-Every LLM-touching path in F1 StratLab speaks the OpenAI wire protocol against a
-*real socket* at ``http://localhost:1234/v1``: the backend chat engine
-(``llm_service.send_message`` via ``requests.post``) and, in the parent repo, the
-six sub-agents + orchestrator (``ChatOpenAI(base_url=...:1234/v1)``).  Those call
-sites are hardcoded and ``src/agents`` is untouchable, so the test double cannot
-be an in-memory ASGI app monkeypatched over the client — it has to be an actual
-listening HTTP server on port 1234.  This module is exactly that: a stdlib
-``http.server`` bound to ``127.0.0.1:1234`` returning *scripted* completions, so a
-test can drive the whole chat/agent plumbing with no live model, no network, and
-zero changes to production code (Testing audit T-3, the harness linchpin).
+The loopback server returns scripted OpenAI completions over HTTP, including
+SSE deltas for streaming requests. Tests exercise the actual provider client
+and inspect the requests it sends. Standalone callers default to the LM Studio
+port, while the pytest fixture uses an ephemeral port.
 
 What it is NOT
 --------------
@@ -42,9 +36,6 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-# ponytail: host/port hardcoded to match the app's hardcoded base_url. An
-# env-configurable port is a separate enabler (Testing T-3) — add it only if a
-# dev's real LM Studio on :1234 makes the collision-skip below actually annoying.
 STUB_HOST = "127.0.0.1"
 STUB_PORT = 1234
 
@@ -136,7 +127,21 @@ class _StubHandler(BaseHTTPRequestHandler):
             return
 
         status, payload = self.server.next_response()  # type: ignore[attr-defined]
+        if status == 200 and body.get("stream"):
+            text = payload["choices"][0]["message"]["content"]
+            if isinstance(text, str):
+                self._send_stream(text)
+                return
         self._send_json(status, payload)
+
+    def _send_stream(self, text: str) -> None:
+        delta = json.dumps({"choices": [{"delta": {"content": text}}]})
+        body = f"data: {delta}\n\ndata: [DONE]\n\n".encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _path_is(self, suffix: str) -> bool:
         """True when the request path ends with *suffix* (ignoring a trailing slash)."""
@@ -184,14 +189,11 @@ class _StubHTTPServer(ThreadingHTTPServer):
 class FakeOpenAIServer:
     """Handle to a running FakeOpenAI stub — script replies, inspect requests.
 
-    Bound to :1234 on construction (raises ``OSError`` if the port is taken — the
-    fixture turns that into a skip so a dev's live LM Studio never fails the run).
-    Every ``push_*`` returns ``self`` so a multi-round-trip turn can be scripted in
-    one chained expression.
+    Pass port zero to reserve an ephemeral loopback port for tests.
     """
 
-    def __init__(self) -> None:
-        self._server = _StubHTTPServer((STUB_HOST, STUB_PORT))
+    def __init__(self, port: int = STUB_PORT) -> None:
+        self._server = _StubHTTPServer((STUB_HOST, port))
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
@@ -226,7 +228,8 @@ class FakeOpenAIServer:
 
     @property
     def url(self) -> str:
-        return f"http://{STUB_HOST}:{STUB_PORT}/v1"
+        host, port = self._server.server_address
+        return f"http://{host}:{port}/v1"
 
     # ---- lifecycle -------------------------------------------------------
     def shutdown(self) -> None:

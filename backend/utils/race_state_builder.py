@@ -1,41 +1,24 @@
-"""Build a RaceState from a raw lap_state dict."""
+"""Re-export shim over the canonical ``build_race_state`` (#784/#786).
 
-from typing import Any, Dict, List, Optional
+The lap_state -> RaceState mapping that used to live here was one of four
+divergent copies of the same logic (CLI, Arcade, this module, plus the
+simulator's gap helper). The single canonical implementation now lives in the
+parent repo at ``src/agents/race_state_builder.py``, next to the ``RaceState``
+schema it builds and the constants it needs, so the backend can no longer
+drift from the other two surfaces.
 
+Why this file still exists: three call sites import
+``from backend.utils.race_state_builder import build_race_state``
+(``services/simulation/simulator.py``, ``api/v1/endpoints/strategy.py``,
+``mcp_tools.py``). Keeping the public name here means zero changes to them,
+and the shim is the seam that documents where the canonical implementation
+actually lives. Importing ``src.agents.*`` at module scope is a pre-existing
+property of this module (it imported ``src.agents.position_projection`` the
+same way before #786), not a new failure mode: every backend entry point
+sys.path-inserts the parent repo root (``backend/core/paths.py``) and
+docker-compose mounts ``../../src`` into the container.
+"""
 
-def build_race_state(
-    lap_state: Dict[str, Any],
-    *,
-    gap_ahead_s: float = 2.0,
-    pace_delta_s: float = 0.0,
-    risk_tolerance: float = 0.5,
-    radio_msgs: Optional[List[dict]] = None,
-    rcm_events: Optional[List[dict]] = None,
-):
-    """Construct a RaceState from a raw lap_state dict.
+from src.agents.race_state_builder import build_race_state
 
-    Centralises the field extraction logic that was previously duplicated
-    in strategy.py (endpoint) and strategy_handler.py (chat handler).
-    """
-    from src.agents.strategy_orchestrator import RaceState
-
-    drv = lap_state.get("driver", {})
-    weather = lap_state.get("weather", {})
-    meta = lap_state.get("session_meta", {})
-
-    return RaceState(
-        driver=drv.get("driver", "UNK"),
-        lap=lap_state.get("lap_number", 1),
-        total_laps=meta.get("total_laps", 57),
-        position=drv.get("position", 10),
-        compound=drv.get("compound", "MEDIUM"),
-        tyre_life=drv.get("tyre_life", 1),
-        gap_ahead_s=float(gap_ahead_s),
-        pace_delta_s=float(pace_delta_s),
-        air_temp=float(weather.get("air_temp", 25.0)),
-        track_temp=float(weather.get("track_temp", 35.0)),
-        rainfall=bool(weather.get("rainfall", False)),
-        radio_msgs=radio_msgs or [],
-        rcm_events=rcm_events or [],
-        risk_tolerance=float(risk_tolerance),
-    )
+__all__ = ["build_race_state"]
