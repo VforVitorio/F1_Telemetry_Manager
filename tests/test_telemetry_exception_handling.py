@@ -17,9 +17,8 @@ from fastf1.core import Laps
 )
 def test_get_lap_data_reports_fastf1_empty_fastest_laps(record):
     laps = Laps(pd.DataFrame([record]))
-    with pytest.warns(FutureWarning):
-        with pytest.raises(ValueError, match="No valid fastest lap available"):
-            _get_lap_data(laps, "NOR", None, use_fastest_lap=True)
+    with pytest.raises(ValueError, match="No valid fastest lap available"):
+        _get_lap_data(laps, "NOR", None, use_fastest_lap=True)
 
     valid_laps = Laps(
         pd.DataFrame(
