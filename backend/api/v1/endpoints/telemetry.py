@@ -1,5 +1,7 @@
 import logging
+from concurrent.futures import Future
 from typing import Optional
+from weakref import ReferenceType, ref
 
 import numpy as np
 import pandas as pd
@@ -12,8 +14,9 @@ from backend.services.telemetry.telemetry_service import (
     get_lap_times,
     get_telemetry_data_from_db,
 )
-from backend.utils.laps_cache import get_laps_df
+from backend.utils import laps_cache
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+
 from src.f1_strat_manager.gp_slugs import resolve_gp_key
 
 logger = logging.getLogger(__name__)
@@ -171,32 +174,15 @@ def get_lap_telemetry_endpoint(
 
 
 def _compute_gaps(df: pd.DataFrame) -> pd.DataFrame:
-    """Compute GapToCarAhead / GapToCarBehind from session elapsed time.
+    """Return gaps in lap and position order using a single clock for the race.
 
-    For each lap, drivers are sorted by Position and the difference between adjacent
-    positions gives the inter-car gap in seconds.
-
-    Reads `Time_s`, the session elapsed time. This used to cumsum `LapTime_s` per driver
-    and its docstring justified that with "the real Time column is dropped in N04" — true
-    when written, false since the loader restores it from the raw parquets (#447).
-
-    The sum is not an approximation, it is wrong: the featured frame drops each driver's
-    SC, pit and out laps, so a per-driver cumsum is short by exactly the laps that driver
-    lost, and every driver loses a different set. Measured on Lusail 2024 across 656
-    position-adjacent pairs: mean gap **69.583 s** against a truth of **3.290 s**, 63.7%
-    of pairs wrong by more than a second, worst case TSU on lap 56 shipped as **402.282 s**
-    where the real gap was **2.966 s**.
-
-    This is the same fault #437 fixed in `/lap-state`, in a second endpoint that was never
-    switched over — the fifth instance of "a datum was restored and one consumer kept
-    reconstructing it".
-
-    Falls back to the old sum, loudly, if `Time_s` is absent: that means the raw
-    augmentation failed, and the caller should know the gaps are degraded rather than
-    trust them.
+    With session timing, a gap requires two timestamps and consecutive, unique
+    positions on the same lap. Missing evidence leaves both sides of that pair null.
+    If `Time_s` is absent, retain the legacy cumulative lap-time fallback (#447).
     """
     df = df.sort_values(["Driver", "LapNumber"])
-    if "Time_s" in df.columns:
+    has_session_time = "Time_s" in df.columns
+    if has_session_time:
         df["_cum_time"] = df["Time_s"]
     else:
         logger.warning(
@@ -208,22 +194,22 @@ def _compute_gaps(df: pd.DataFrame) -> pd.DataFrame:
     parts = []
     for _, lap_df in df.groupby("LapNumber"):
         lap_sorted = lap_df.sort_values("Position").copy()
-        cum = lap_sorted["_cum_time"].values
+        times = lap_sorted["_cum_time"].to_numpy(dtype=float, na_value=np.nan)
+        gaps = np.abs(np.diff(times))
+        if has_session_time:
+            positions = lap_sorted["Position"]
+            unique_positions = positions.mask(positions.duplicated(keep=False))
+            position_steps = np.diff(unique_positions.to_numpy(dtype=float, na_value=np.nan))
+            gaps[(position_steps != 1) | ~np.isfinite(gaps)] = np.nan
 
-        gap_ahead = np.full(len(cum), np.nan)
-        gap_behind = np.full(len(cum), np.nan)
-
-        if len(cum) > 1:
-            gap_ahead[1:] = cum[1:] - cum[:-1]
-            gap_behind[:-1] = cum[1:] - cum[:-1]
-
-        lap_sorted["GapToCarAhead"] = np.abs(gap_ahead)
-        lap_sorted["GapToCarBehind"] = np.abs(gap_behind)
+        lap_sorted["GapToCarAhead"] = np.r_[np.nan, gaps]
+        lap_sorted["GapToCarBehind"] = np.r_[gaps, np.nan]
         parts.append(lap_sorted)
 
-    result = pd.concat(parts)
-    result.drop(columns="_cum_time", inplace=True)
-    return result
+    result = pd.concat(parts) if parts else df.iloc[:0].assign(
+        GapToCarAhead=np.nan, GapToCarBehind=np.nan
+    )
+    return result.drop(columns="_cum_time")
 
 
 def _compute_gap_consistency(df: pd.DataFrame) -> pd.DataFrame:
@@ -244,37 +230,82 @@ def _compute_gap_consistency(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-# Warmup invalidates derived frames when it restores missing race data.
-_RACE_GAPS_CACHE: dict[tuple, pd.DataFrame] = {}
+get_laps_df = laps_cache.get_laps_df
+_MAX_CACHED_RACES = 72
+_RACE_GAPS_CACHE: dict[tuple[int, str], pd.DataFrame] = {}
+_RACE_SOURCES: dict[tuple[int, str], ReferenceType[pd.DataFrame]] = {}
+_RACE_LOADS: dict[tuple[int, str, int], Future[pd.DataFrame]] = {}
 
 
 def invalidate_race_frames(year: int) -> None:
-    """Drop the frames derived from the previous season parquet."""
-    for key in list(_RACE_GAPS_CACHE):
-        if key[0] == year:
-            _RACE_GAPS_CACHE.pop(key, None)
+    """Drop derived frames and prevent active builders from republishing them."""
+    with laps_cache._CACHE_LOCK:
+        for key in list(_RACE_GAPS_CACHE):
+            if key[0] == year:
+                del _RACE_GAPS_CACHE[key]
+                _RACE_SOURCES.pop(key, None)
+        for flight_key in list(_RACE_LOADS):
+            if flight_key[0] == year:
+                del _RACE_LOADS[flight_key]
 
 
-def _race_frame_with_gaps(year: int, gp: str, race_laps: pd.DataFrame) -> pd.DataFrame:
-    """The whole field's laps for one race, with the inter-driver gap columns.
-
-    Computed over every car on track, because that is the only frame in which
-    "the gap to the car ahead" means anything. Returned unfiltered so callers
-    can narrow it afterwards without changing what the numbers describe.
-
-    Frames returned from here are shared, so a caller that intends to mutate
-    one must copy it first.
-    """
+def _race_frame_with_gaps(year: int, gp: str, season_laps: pd.DataFrame) -> pd.DataFrame:
+    """Borrow the read-only, full-field race frame for this season snapshot."""
     key = (year, gp)
-    if key in _RACE_GAPS_CACHE:
-        return _RACE_GAPS_CACHE[key]
+    flight_key = (year, gp, id(season_laps))
+    with laps_cache._CACHE_LOCK:
+        current = laps_cache._cache.get(year) is season_laps
+        source = _RACE_SOURCES.get(key)
+        if current and source is not None and source() is season_laps:
+            cached = _RACE_GAPS_CACHE.get(key)
+            if cached is not None:
+                return cached
+        follower = _RACE_LOADS.get(flight_key)
+        pending = None
+        if current and follower is None:
+            pending = _RACE_LOADS[flight_key] = Future()
 
-    frame = race_laps.copy()
+    if follower is not None:
+        return follower.result()
+    if pending is None:
+        return _build_race_frame(season_laps, gp)
+
+    try:
+        frame = _build_race_frame(season_laps, gp)
+    except BaseException as exc:
+        with laps_cache._CACHE_LOCK:
+            if _RACE_LOADS.get(flight_key) is pending:
+                del _RACE_LOADS[flight_key]
+        pending.set_exception(exc)
+        raise
+
+    with laps_cache._CACHE_LOCK:
+        if _RACE_LOADS.get(flight_key) is pending:
+            del _RACE_LOADS[flight_key]
+            if laps_cache._cache.get(year) is season_laps:
+                _store_race_frame(key, season_laps, frame)
+    pending.set_result(frame)
+    return frame
+
+
+def _store_race_frame(
+    key: tuple[int, str], season_laps: pd.DataFrame, frame: pd.DataFrame
+) -> None:
+    _RACE_GAPS_CACHE.pop(key, None)
+    _RACE_GAPS_CACHE[key] = frame
+    _RACE_SOURCES[key] = ref(season_laps)
+    if len(_RACE_GAPS_CACHE) > _MAX_CACHED_RACES:
+        oldest = next(iter(_RACE_GAPS_CACHE))
+        del _RACE_GAPS_CACHE[oldest]
+        del _RACE_SOURCES[oldest]
+
+
+def _build_race_frame(season_laps: pd.DataFrame, gp: str) -> pd.DataFrame:
+    frame = season_laps.loc[season_laps["GP_Name"].eq(gp)].copy()
+    frame.attrs = {}
     if "LapTime_s" in frame.columns and "Position" in frame.columns:
         frame = _compute_gaps(frame)
         frame = _compute_gap_consistency(frame)
-
-    _RACE_GAPS_CACHE[key] = frame
     return frame
 
 
@@ -308,16 +339,22 @@ def get_race_data(
     gp: str = Query(..., description="Grand Prix name (city/circuit form preferred, country names also accepted)."),
     driver: Optional[str] = Query(None, description="Optional comma-separated 3-letter driver codes (e.g. 'VER,LEC').  Omit to get the whole field."),
 ):
-    """Return the full featured DataFrame for a GP, ready for chart rendering."""
-    df = get_laps_df(year)
+    """Return featured laps for a GP, ready for chart rendering.
+
+    An ASGI task cancellation can abandon its response while this synchronous
+    worker finishes. Other requests can still use the published snapshot.
+    """
+    # Borrow the season snapshot for derivation. Serialization writes to a copy.
+    df = laps_cache._get_laps_snapshot(year)
     if df is None:
         raise HTTPException(404, detail=f"No parquet data for {year}")
 
     # The parameter's own description promises the country form is accepted; without a
     # resolution step that was only true for the names the parquet already stores, so
     # 'Miami Gardens' 404'd on a season whose data is there under 'Miami'.
-    mask = df["GP_Name"] == resolve_gp_key(set(df["GP_Name"].dropna().astype(str)), gp)
-    if not mask.any():
+    gp_names = set(df["GP_Name"].dropna().unique())
+    gp_name = resolve_gp_key(gp_names, gp)
+    if gp_name not in gp_names:
         raise HTTPException(404, detail=f"GP '{gp}' not found in {year} data")
 
     # Gaps first, driver filter second, and the order is not cosmetic. A gap is
@@ -326,7 +363,7 @@ def get_race_data(
     # GapToCarAhead came back null. Doing it on the whole field also makes the
     # result a pure function of (year, gp), which lets us cache both the gaps
     # and the per-driver streaks.
-    subset = _race_frame_with_gaps(year, gp, df[mask])
+    subset = _race_frame_with_gaps(year, gp_name, df)
 
     if driver:
         codes = [d.strip() for d in driver.split(",")]
