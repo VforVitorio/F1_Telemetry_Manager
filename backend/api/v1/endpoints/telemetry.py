@@ -227,42 +227,20 @@ def _compute_gaps(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _compute_gap_consistency(df: pd.DataFrame) -> pd.DataFrame:
-    """Count consecutive laps each driver stays in the same gap window.
-
-    Windows mirror the legacy logic:
-      - ahead < 2s  → undercut_window
-      - 2s ≤ ahead < 3.5s → overcut_window
-      - else → out_of_range
-    """
-    def _win(gap):
-        if pd.isna(gap):
-            return "unknown"
-        if gap < 2.0:
-            return "close"
-        if gap < 3.5:
-            return "medium"
-        return "far"
-
-    df["_aw"] = df["GapToCarAhead"].apply(_win)
-    df["_bw"] = df["GapToCarBehind"].apply(_win)
-    df["consistent_gap_ahead_laps"] = 1
-    df["consistent_gap_behind_laps"] = 1
-
-    for driver in df["Driver"].unique():
-        idxs = df.index[df["Driver"] == driver]
-        drv = df.loc[idxs].sort_values("LapNumber")
-        for i in range(1, len(drv)):
-            cur, prev = drv.index[i], drv.index[i - 1]
-            if drv.at[cur, "_aw"] == drv.at[prev, "_aw"]:
-                df.at[cur, "consistent_gap_ahead_laps"] = (
-                    df.at[prev, "consistent_gap_ahead_laps"] + 1
-                )
-            if drv.at[cur, "_bw"] == drv.at[prev, "_bw"]:
-                df.at[cur, "consistent_gap_behind_laps"] = (
-                    df.at[prev, "consistent_gap_behind_laps"] + 1
-                )
-
-    df.drop(columns=["_aw", "_bw"], inplace=True)
+    """Count successive observations in the same gap window for each driver."""
+    gap_columns = ["GapToCarAhead", "GapToCarBehind"]
+    streak_columns = ["consistent_gap_ahead_laps", "consistent_gap_behind_laps"]
+    df[streak_columns] = 1
+    for _, driver_laps in df.groupby("Driver", sort=False, observed=True):
+        driver_laps = driver_laps.sort_values("LapNumber")
+        gaps = driver_laps[gap_columns].to_numpy(dtype=float, na_value=np.nan)
+        # NaN shares a window with NaN, and zero is a measured close gap.
+        windows = np.select([gaps < 2.0, gaps < 3.5, np.isnan(gaps)], [0, 1, 2], default=3)
+        starts_run = np.ones(windows.shape, dtype=bool)
+        starts_run[1:] = windows[1:] != windows[:-1]
+        positions = np.arange(len(driver_laps))[:, None]
+        run_starts = np.maximum.accumulate(np.where(starts_run, positions, 0), axis=0)
+        df.loc[driver_laps.index, streak_columns] = positions - run_starts + 1
     return df
 
 
@@ -346,9 +324,8 @@ def get_race_data(
     # a relation between cars, so computing it after the filter left a
     # single-driver request with nothing to measure against: every
     # GapToCarAhead came back null. Doing it on the whole field also makes the
-    # result a pure function of (year, gp), which is what lets it be cached
-    # instead of recomputed on every request — the consistency pass is a nested
-    # Python loop over every driver and lap.
+    # result a pure function of (year, gp), which lets us cache both the gaps
+    # and the per-driver streaks.
     subset = _race_frame_with_gaps(year, gp, df[mask])
 
     if driver:
