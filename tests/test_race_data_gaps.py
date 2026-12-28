@@ -32,6 +32,8 @@ from backend.api.v1.endpoints.strategy import get_lap_state  # noqa: E402
 from backend.api.v1.endpoints.telemetry import get_race_data  # noqa: E402
 from backend.utils import laps_cache  # noqa: E402
 from backend.utils.laps_cache import get_laps_df  # noqa: E402
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
 
 YEAR = 2025
 
@@ -82,6 +84,82 @@ def test_a_single_driver_request_still_has_real_gaps():
     )
 
 
+@pytest.mark.parametrize("raw_state", ["missing", "empty", "partial", "untimed", "corrupt"])
+def test_race_data_with_incomplete_raw_laps(raw_state, tmp_path, monkeypatch):
+    """Only session-time pairs with a verifiable neighbour survive sparse raw timing."""
+    gp = "Lusail"
+    drivers = ["PIA", "VER", "NOR", "HAM", "BEA"]
+    race_order = [1, 2, 3, 5, 6]
+    featured = pd.DataFrame(
+        {
+            "GP_Name": [gp] * 10,
+            "Driver": drivers * 2,
+            "LapNumber": [1] * 5 + [2] * 5,
+            "Position": race_order * 2,
+            "LapTime_s": [90.0, 91.0, 92.0, 94.0, 95.0] * 2,
+            "TyreLife": [1] * 5 + [2] * 5,
+        }
+    )
+    raw = featured.assign(
+        Time=pd.to_timedelta([90, 92, 94, 97, 98, 180, 182.5, 185, 189, 191], unit="s"),
+        TrackStatus="1",
+        Stint=1,
+        Compound="MEDIUM",
+        PitInTime=pd.to_timedelta([None] * 10),
+    )
+    processed = tmp_path / "processed"
+    processed.mkdir()
+    featured.iloc[::-1].to_parquet(processed / f"laps_featured_{YEAR}.parquet")
+    race = tmp_path / "raw" / str(YEAR) / gp
+    race.mkdir(parents=True)
+    path = race / "laps.parquet"
+    if raw_state == "empty":
+        raw.iloc[:0].to_parquet(path)
+    elif raw_state == "partial":
+        raw.iloc[5:9].to_parquet(path)
+    elif raw_state == "untimed":
+        raw.assign(Time=pd.to_timedelta([None] * len(raw))).to_parquet(path)
+    elif raw_state == "corrupt":
+        path.write_bytes(b"not a parquet file")
+
+    monkeypatch.setenv("F1_STRAT_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr(laps_cache, "_cache", {})
+    monkeypatch.setattr(telemetry, "_RACE_GAPS_CACHE", {})
+    app = FastAPI()
+    app.include_router(telemetry.router)
+    params = {"year": YEAR, "gp": gp}
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get("/telemetry/race-data", params=params)
+        if raw_state == "corrupt":
+            assert response.status_code == 500
+        else:
+            assert response.status_code == 200
+            rows = response.json()["race_data"]
+            assert [(row["LapNumber"], row["Driver"]) for row in rows] == list(
+                zip(featured["LapNumber"], featured["Driver"])
+            )
+            ahead = [row["GapToCarAhead"] for row in rows]
+            behind = [row["GapToCarBehind"] for row in rows]
+            if raw_state in {"missing", "empty"}:
+                assert ahead == [None, 1, 1, 2, 1, None, 2, 2, 4, 2]
+                assert behind == [1, 1, 2, 1, None, 2, 2, 4, 2, None]
+            elif raw_state == "partial":
+                assert ahead == [None] * 6 + [2.5, 2.5, None, None]
+                assert behind == [None] * 5 + [2.5, 2.5, None, None, None]
+            else:
+                assert ahead == behind == [None] * 10
+            filtered = client.get("/telemetry/race-data", params={**params, "driver": "VER"})
+            assert filtered.status_code == 200
+            assert filtered.json()["race_data"] == [row for row in rows if row["Driver"] == "VER"]
+
+        raw.to_parquet(path)
+        get_laps_df(YEAR, refresh=True)
+        telemetry.invalidate_race_frames(YEAR)
+        recovered = client.get("/telemetry/race-data", params={**params, "driver": "VER"})
+        assert recovered.status_code == 200
+        assert _gaps_for(recovered.json(), "VER") == [2.0, 2.5]
+
+
 def test_the_cached_race_frame_is_not_mutated_between_requests(monkeypatch):
     """TyreAge belongs in the response, and must stay out of the shared frame."""
     gp = "Austin"
@@ -107,6 +185,47 @@ def test_the_cached_race_frame_is_not_mutated_between_requests(monkeypatch):
     assert first == second
     assert {row["Driver"]: row["TyreAge"] for row in first["race_data"]} == {"VER": 2, "LEC": 3}
     pd.testing.assert_frame_equal(race_cache[(YEAR, gp)], before)
+
+
+def test_race_data_preserves_wire_json_and_direct_dict(monkeypatch):
+    """Keep Starlette UTF-8 escaping and pandas' precision and missing values."""
+    gp = "Lusail"
+    team = 'Écurie 🏎 / "quoted" \\ line\n\t\u0000'
+    frame = pd.DataFrame(
+        [
+            {
+                "Driver": "VER",
+                "GP_Name": gp,
+                "TyreLife": 2,
+                "SpeedI1": float("nan"),
+                "SpeedI2": float("inf"),
+                "SpeedFL": float("-inf"),
+                "SpeedST": 301.123456789123,
+                "Team": team,
+            }
+        ]
+    )
+    monkeypatch.setattr(laps_cache, "_cache", {YEAR: frame})
+    monkeypatch.setattr(telemetry, "_RACE_GAPS_CACHE", {})
+    monkeypatch.setattr(telemetry, "_RACE_SOURCES", {})
+    app = FastAPI()
+    app.include_router(telemetry.router)
+
+    with TestClient(app) as client:
+        response = client.get("/telemetry/race-data", params={"year": YEAR, "gp": gp})
+
+    expected = (
+        r'{"race_data":[{"Driver":"VER","SpeedI1":null,"SpeedI2":null,"SpeedFL":null,'
+        r'"SpeedST":301.1234567891,"TyreLife":2,"Team":"Écurie 🏎 / \"quoted\" \\ line\n\t\u0000",'
+        r'"GP_Name":"Lusail","TyreAge":2}],"count":1}'
+    ).encode("utf-8")
+    assert response.status_code == 200
+    assert response.content == expected
+    assert response.headers["content-type"] == "application/json"
+    assert response.headers["content-length"] == str(len(expected))
+    payload = get_race_data(year=YEAR, gp=gp, driver=None)
+    assert isinstance(payload, dict)
+    assert payload == response.json()
 
 
 # ---------------------------------------------------------------------------

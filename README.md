@@ -122,6 +122,9 @@ Originally built as a coursework project (Santiago Souto Ortega and Víctor Vega
 
 Licensed under the Apache License 2.0, see [`LICENSE`](LICENSE).
 
+The [historical telemetry index](docs/telemetry-index.md) adapts F1DB data
+under the Creative Commons Attribution 4.0 International license.
+
 ---
 
 > **Disclaimer, no copyright infringement intended.** Formula 1, F1 and related marks are trademarks of Formula One Licensing B.V. and are used here for reference only. Race data is sourced from public APIs (FastF1) and used strictly for educational and non-commercial purposes. This project is not affiliated with, endorsed by, or in any way officially connected to Formula 1, the FIA, or any F1 team.

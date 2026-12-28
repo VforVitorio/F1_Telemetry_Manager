@@ -14,6 +14,7 @@ import json
 import logging
 import sys
 from collections.abc import Callable
+from copy import copy
 from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Literal, Optional
 
@@ -316,12 +317,60 @@ def _agent_error(agent: str, exc: Exception, status: int = 500) -> HTTPException
 # Shared helpers (DRY — extracted to backend.utils)
 # ---------------------------------------------------------------------------
 
-from backend.utils.laps_cache import get_laps_df  # noqa: E402
+from backend.utils.laps_cache import get_laps_df, scope_to_race  # noqa: E402
 from backend.utils.laps_cache import require_laps_df as _require_laps_df  # noqa: E402
-from backend.utils.laps_cache import scope_to_race as _scope_to_race  # noqa: E402
 from backend.utils.serialization import agent_output_to_dict as _to_dict  # noqa: E402
 
+from src.f1_strat_manager.gp_slugs import COUNTRY_SLUG_BY_GP  # noqa: E402
 from src.f1_strat_manager.gp_slugs import resolve_gp_key as _resolve_gp_key  # noqa: E402
+
+
+def _observed_laps(gp_df: pd.DataFrame, lap: int, year: int | None) -> pd.DataFrame:
+    """Use the shared cutoff and stint corrections with a mounted parent."""
+    from src.f1_strat_manager import laps_augment
+
+    decision_laps_at = getattr(laps_augment, "decision_laps_at", None)
+    if decision_laps_at is not None:
+        return decision_laps_at(gp_df, lap, year=year)
+    if "LapNumber" not in gp_df:
+        return gp_df.iloc[:0]
+    return gp_df.loc[pd.to_numeric(gp_df["LapNumber"], errors="coerce").le(lap)]
+
+
+def _decision_weather_frame(
+    observed: pd.DataFrame, driver: str, lap: int, year: int | None
+) -> pd.DataFrame:
+    """Overlay only timestamped weather available at the selected driver's cutoff."""
+    from src.f1_strat_manager import laps_augment, weather_restore
+
+    decision_weather_at = getattr(laps_augment, "decision_weather_at", None)
+    if decision_weather_at is not None and {"Driver", "LapNumber"} <= set(observed.columns):
+        return decision_weather_at(observed, driver, lap, year=year)
+    # Older parent pins lack the decision projection but can still load retrospective laps.
+    projected = observed.drop(columns="lap_time_pct_of_race_fastest", errors="ignore").assign(
+        **dict.fromkeys(weather_restore.WEATHER_COLUMNS, float("nan"))
+    )
+    projected.attrs.clear()
+    return projected
+
+
+def _scope_to_race(laps_df, lap_state: dict, gp_name: str | None = None):
+    """Pass race-scoped observations through the decision lap to strategy agents."""
+    race_laps = scope_to_race(laps_df, lap_state, gp_name=gp_name)
+    if race_laps is None:
+        return None
+    driver = lap_state.get("driver") or {}
+    meta = lap_state.get("session_meta") or {}
+    lap = lap_state.get("lap_number", lap_state.get("lap", driver.get("lap_number")))
+    if lap is None:
+        return _decision_weather_frame(race_laps.iloc[:0], "", 0, None)
+    lap = int(lap)
+    year = meta.get("year")
+    if year is not None:
+        year = int(year)
+    observed = _observed_laps(race_laps, lap, year)
+    return _decision_weather_frame(observed, driver.get("driver", meta.get("driver", "")), lap, year)
+
 
 # ---------------------------------------------------------------------------
 # Helper GET endpoints — parquet metadata for frontend selectors
@@ -384,6 +433,18 @@ def _resolve_race_dir(year: int, gp: str) -> Path:
     return resolve_race_dir(year, gp)
 
 
+def _race_distance(race_dir: Path, gp_df: pd.DataFrame) -> tuple[int, int | None]:
+    """Return the snapshot distance and the trusted schedule, when recorded."""
+    try:
+        metadata = json.loads((race_dir / "metadata.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        metadata = None
+    scheduled = metadata.get("scheduled_laps") if isinstance(metadata, dict) else None
+    if type(scheduled) is int and scheduled > 0:
+        return scheduled, scheduled
+    return int(gp_df["LapNumber"].max()), None
+
+
 def _get_race_laps_df(year: int, gp: str) -> Optional[pd.DataFrame]:
     """Load the RAW per-race laps parquet, normalised to the featured schema.
 
@@ -439,6 +500,13 @@ def _safe(val):
         return val.item()
     except AttributeError:
         return val
+
+
+def _fuel_fraction(lap: int, scheduled_laps: int | None, legacy_fuel: Any) -> float:
+    """Estimate remaining fuel from the schedule or preserve the legacy reading."""
+    if scheduled_laps is None:
+        return float(_safe(legacy_fuel))
+    return round(max(0.0, 1 - lap / scheduled_laps), 4)
 
 
 def _int_or_none(val):
@@ -530,26 +598,34 @@ def get_lap_state(
 
     try:
         gp = validate_gp_name(gp)
-        _resolve_race_dir(year, gp)
+        race_dir = _resolve_race_dir(year, gp)
         validate_radio_paths(year, gp)
     except InvalidGPError as exc:
         raise HTTPException(400, detail="Unknown GP or unavailable race path.") from exc
     df = get_laps_df(year)
     gp_df = df[df["GP_Name"] == _resolve_gp_key(set(df["GP_Name"]), gp)] if df is not None else None
     row = _lap_row(gp_df)
+    raw_fallback = False
 
     if row is None or row.empty:
         full = _get_race_laps_df(year, gp)
         if full is not None:
             gp_df = full
             row = _lap_row(gp_df)
+            raw_fallback = True
 
     if gp_df is None:
         raise _HTTPExc(503, detail=f"No data source for {gp} {year}")
     if row is None or row.empty:
         raise _HTTPExc(404, detail=f"No data for {driver} lap {lap} at {gp}")
 
-    r = row.iloc[0]
+    total_laps, scheduled_laps = _race_distance(race_dir, gp_df)
+    gp_df = _observed_laps(gp_df, lap, year)
+    if raw_fallback:
+        from src.f1_strat_manager.tyre_stint_repair import repair_tyre_stints
+
+        gp_df, _ = repair_tyre_stints(gp_df)
+    r = _lap_row(gp_df).iloc[0]
 
     cum_times = _elapsed_times_at_lap(gp_df, lap)
     driver_cum = cum_times.get(driver, 0.0)
@@ -602,7 +678,7 @@ def get_lap_state(
         "speed_i2": float(_safe(r.get("SpeedI2", 0))),
         "speed_fl": float(_safe(r.get("SpeedFL", 0))),
         "speed_st": _safe_none(r.get("SpeedST")),
-        "fuel_load": float(_safe(r.get("FuelLoad", 0))),
+        "fuel_load": _fuel_fraction(lap, scheduled_laps, r.get("FuelLoad")),
         # 0 is not a stand-in for a car number, it is a value the model can FIND:
         # N06 trains on DriverNumber 1-81, so a 0 sorts below every real number
         # and sends each split down its left branch. The sibling on the replay
@@ -684,18 +760,7 @@ def get_lap_state(
             }
         )
 
-    weather = {
-        "air_temp": _safe_none(r.get("AirTemp")),
-        "track_temp": _safe_none(r.get("TrackTemp")),
-        # track_temp_start belongs in weather, not session_meta: the only consumer
-        # (race_situation_agent's track_temp_delta feature) reads wx['track_temp_start'],
-        # so a session_meta-only value silently fell back to 38.0 everywhere (#486).
-        "track_temp_start": _session_track_temp_start(gp_df),
-        "humidity": _safe_none(r.get("Humidity")),
-        "rainfall": int(_safe(r.get("Rainfall", 0))),
-    }
-
-    total_laps = int(gp_df["LapNumber"].max())
+    weather = _lap_weather(r, _read_weather(race_dir))
 
     return {
         "lap_number": int(lap),
@@ -785,7 +850,9 @@ def predict_pace_range(request: PaceRangeRequest):
         (drv_df["LapNumber"] >= request.lap_start) & (drv_df["LapNumber"] <= request.lap_end)
     ]
 
-    total_laps = int(gp_df["LapNumber"].max())
+    race_dir = _resolve_race_dir(request.year, request.gp)
+    total_laps, scheduled_laps = _race_distance(race_dir, gp_df)
+    weather_samples = _read_weather(race_dir)
     results = []
 
     for _, row in drv_df.iterrows():
@@ -795,6 +862,8 @@ def predict_pace_range(request: PaceRangeRequest):
         # Skip laps without a valid previous lap time (lap 1 of each stint)
         prev_lt = row.get("Prev_LapTime")
         if pd.isna(prev_lt) or (prev_lt is not None and prev_lt < 60):
+            observed = _observed_laps(gp_df, lap_num, request.year)
+            row = observed.loc[row.name]
             results.append(
                 {
                     "lap": lap_num,
@@ -809,7 +878,15 @@ def predict_pace_range(request: PaceRangeRequest):
             continue
 
         # Build a minimal lap_state for this row
-        lap_state = _build_lap_state_from_row(row, gp_df, request.gp, request.year, total_laps)
+        lap_state = _build_lap_state_from_row(
+            row,
+            gp_df,
+            request.gp,
+            request.year,
+            total_laps,
+            weather_samples,
+            scheduled_laps=scheduled_laps,
+        )
 
         try:
             out = run_pace_agent_from_state(lap_state)
@@ -820,8 +897,8 @@ def predict_pace_range(request: PaceRangeRequest):
                     "pred": out.lap_time_pred,
                     "ci_p10": out.ci_p10,
                     "ci_p90": out.ci_p90,
-                    "compound": str(row.get("Compound", "")),
-                    "stint": int(row.get("Stint", 1)),
+                    "compound": lap_state["driver"]["compound"],
+                    "stint": lap_state["driver"]["stint"],
                 }
             )
         except Exception as exc:
@@ -833,8 +910,8 @@ def predict_pace_range(request: PaceRangeRequest):
                     "pred": None,
                     "ci_p10": None,
                     "ci_p90": None,
-                    "compound": str(row.get("Compound", "")),
-                    "stint": int(row.get("Stint", 1)),
+                    "compound": lap_state["driver"]["compound"],
+                    "stint": lap_state["driver"]["stint"],
                 }
             )
 
@@ -875,7 +952,7 @@ def _elapsed_times_at_lap(gp_df, lap: int):
 
 
 def _stint_baseline_tyre_life(gp_df, driver: str, stint) -> Optional[int]:
-    """TyreLife at the first lap of `driver`'s `stint`, or None if unresolvable.
+    """Minimum observed TyreLife for `driver`'s `stint`, or None if unknown.
 
     N06 trains `FuelEffect` as `(TyreLife - min(TyreLife of the stint)) * 0.055`, but
     `run_pace_agent_from_state` receives only the lap_state — it has no laps frame to
@@ -886,10 +963,8 @@ def _stint_baseline_tyre_life(gp_df, driver: str, stint) -> Optional[int]:
     agent then emits NaN plus a warning, which XGBoost handles natively (the training
     parquet itself carries 2% null FuelEffect) and which nobody can mistake for a reading.
 
-    Caveat worth knowing: on the FEATURED frame the stint's opening laps are often the
-    out-laps that N04's IsAccurate filter drops, so the minimum can sit 1-2 laps late and
-    understate FuelEffect by <= ~0.11 s. Bounded, conservative, and 40x smaller than the
-    bug it replaces. The raw-parquet fallback path sees the full stint and is exact.
+    The caller supplies the decision prefix. Featured laps can omit the opening
+    out-lap of a stint, so the minimum may come from a later available lap.
     """
     if stint is None or pd.isna(stint):
         return None
@@ -900,23 +975,39 @@ def _stint_baseline_tyre_life(gp_df, driver: str, stint) -> Optional[int]:
     return int(tyre_life.min())
 
 
-def _session_track_temp_start(gp_df) -> Optional[float]:
-    """The session's first-sample TrackTemp for this GP, or None if unavailable.
+def _read_weather(race_dir: Path) -> pd.DataFrame | None:
+    from src.f1_strat_manager.weather_restore import read_race_weather
 
-    N14 trains ``track_temp_delta = track_temp - track_temp_start`` as its 5th most
-    important feature (~6% gain). Its consumer (`race_situation_agent.py`) defaults
-    `track_temp_start` to the CURRENT lap's track_temp whenever this key is absent
-    from `session_meta`, which zeroes the delta on every lap of every race (#486).
-    `RaceStateManager` derives the equivalent value from a dedicated weather_df; the
-    API path only ever loads the laps frame, so the earliest chronological non-NaN
-    TrackTemp reading for this GP is the same session-opening value.
-    """
-    if "TrackTemp" not in gp_df.columns:
-        return None
-    ordered = gp_df.sort_values("LapNumber")["TrackTemp"].dropna()
-    if ordered.empty:
-        return None
-    return float(ordered.iloc[0])
+    return read_race_weather(race_dir)
+
+
+def _lap_weather(row, samples: pd.DataFrame | None, *, range_defaults: bool = False) -> dict:
+    """Build snapshot weather from raw samples up to the driver's finish time."""
+    cutoff = row.get("Time")
+    if pd.isna(cutoff) and pd.notna(row.get("Time_s")):
+        cutoff = pd.Timedelta(round(float(row["Time_s"]) * 1_000_000_000), unit="ns")
+
+    current = {}
+    start = None
+    if samples is not None and "Time" in samples and pd.notna(cutoff):
+        available = samples.loc[samples["Time"].le(cutoff)]
+        if not available.empty:
+            current = available.loc[available["Time"].eq(available["Time"].max())].iloc[-1]
+            first = available.loc[available["Time"].eq(available["Time"].min())].iloc[-1]
+            start = _safe_none(first.get("TrackTemp"))
+
+    weather = {
+        "air_temp": _safe_none(current.get("AirTemp")),
+        "track_temp": _safe_none(current.get("TrackTemp")),
+        "track_temp_start": start,
+        "humidity": _safe_none(current.get("Humidity")),
+        "rainfall": int(_safe(current.get("Rainfall", 0))),
+    }
+    if range_defaults:
+        for field, default in (("air_temp", 25.0), ("track_temp", 40.0), ("humidity", 50.0)):
+            if weather[field] is None:
+                weather[field] = default
+    return weather
 
 
 def _prev_lap_time_for_row(row, gp_df, driver: str) -> Optional[float]:
@@ -1005,7 +1096,16 @@ def _prev_lap_time_for_row(row, gp_df, driver: str) -> Optional[float]:
     return _to_seconds(seconds.loc[previous_lap])
 
 
-def _build_lap_state_from_row(row, gp_df, gp: str, year: int, total_laps: int) -> dict:
+def _build_lap_state_from_row(
+    row,
+    gp_df,
+    gp: str,
+    year: int,
+    total_laps: int,
+    weather_samples: pd.DataFrame | None = None,
+    *,
+    scheduled_laps: int | None = None,
+) -> dict:
     """Build the canonical lap_state dict from a single parquet row."""
 
     def _s(val, default=0):
@@ -1018,6 +1118,8 @@ def _build_lap_state_from_row(row, gp_df, gp: str, year: int, total_laps: int) -
 
     lap = int(row["LapNumber"])
     driver_code = str(row.get("Driver", ""))
+    gp_df = _observed_laps(gp_df, lap, year)
+    row = gp_df.loc[row.name]
     return {
         "lap_number": lap,
         "driver": {
@@ -1041,7 +1143,7 @@ def _build_lap_state_from_row(row, gp_df, gp: str, year: int, total_laps: int) -
             "speed_i2": float(_s(row.get("SpeedI2", 0))),
             "speed_fl": float(_s(row.get("SpeedFL", 0))),
             "speed_st": float(_s(row.get("SpeedST", 0))),
-            "fuel_load": float(_s(row.get("FuelLoad", 0))),
+            "fuel_load": _fuel_fraction(lap, scheduled_laps, row.get("FuelLoad")),
             # The twin of the producer above, and it had the same 0 default.
             # See there for why 0 is a findable value, and why the int stays.
             "driver_number": _int_or_none(row.get("DriverNumber")),
@@ -1050,15 +1152,7 @@ def _build_lap_state_from_row(row, gp_df, gp: str, year: int, total_laps: int) -
             "sector3_s": float(_s(row.get("Sector3_s", 0))),
         },
         "rivals": [],
-        "weather": {
-            "air_temp": float(_s(row.get("AirTemp", 25))),
-            "track_temp": float(_s(row.get("TrackTemp", 40))),
-            # In weather, not session_meta — the track_temp_delta consumer reads it
-            # from wx, so a session_meta-only value fell back to 38.0 (#486).
-            "track_temp_start": _session_track_temp_start(gp_df),
-            "humidity": float(_s(row.get("Humidity", 50))),
-            "rainfall": int(_s(row.get("Rainfall", 0))),
-        },
+        "weather": _lap_weather(row, weather_samples, range_defaults=True),
         "session_meta": {
             "gp_name": gp,
             "year": year,
@@ -1072,6 +1166,24 @@ def _build_lap_state_from_row(row, gp_df, gp: str, year: int, total_laps: int) -
 # ---------------------------------------------------------------------------
 # /tire-range — TCN degradation across a lap range (Tyres agent-tab chart)
 # ---------------------------------------------------------------------------
+
+
+def _fastest_observed_lap(observed: pd.DataFrame) -> float:
+    """Use the fastest available green lap, with the established timing fallback."""
+    time_column = "LapTime_s" if "LapTime_s" in observed else "LapTime"
+    if time_column not in observed:
+        return 90.0
+    times = observed[time_column]
+    if "TrackStatus" in observed:
+        green = observed["TrackStatus"].isin(("1", 1))
+        if green.any():
+            times = times.loc[green]
+    if pd.api.types.is_timedelta64_dtype(times):
+        times = times.dt.total_seconds()
+    else:
+        times = pd.to_numeric(times, errors="coerce")
+    fastest = times.loc[times.gt(0) & times.lt(float("inf"))].min()
+    return float(fastest) if pd.notna(fastest) else 90.0
 
 
 @router.post(
@@ -1119,8 +1231,8 @@ def predict_tire_range(
         (drv_df["LapNumber"] >= request.lap_start) & (drv_df["LapNumber"] <= request.lap_end)
     ]
 
-    total_laps = int(gp_df["LapNumber"].max())
-    agent = _get_default_tire_agent()
+    total_laps, _ = _race_distance(_resolve_race_dir(request.year, request.gp), gp_df)
+    agent = copy(_get_default_tire_agent())
 
     # Set the agent up ONCE, directly (NO run_from_state → no LLM): fill laps_df +
     # session_meta exactly as run_from_state's setup does, then only the cheap
@@ -1128,22 +1240,7 @@ def predict_tire_range(
     # invoke the LLM (slow) and leaves the model in MC-train mode, which corrupts
     # the eval-mode prediction scale — the manual setup keeps the forward clean.
     team = str(drv_df.iloc[0].get("Team", "")) if not drv_df.empty else ""
-    # Scope the agent to THIS Grand Prix, not the whole season. `laps_df` from the
-    # dependency holds all 24 races, and `_get_driver_stint` matches on Driver +
-    # Compound + TyreLife; without the GP scope a MEDIUM stint at this circuit also
-    # matches every other race's MEDIUM stint, so the TCN window mixed 8 GPs and read a
-    # later race's lap as "current". `gp_df` is the same single-race frame `run_lap`
-    # passes the agents via `_scope_laps_to_gp` (#429/#480).
-    agent.laps_df = gp_df.copy()
-    lt_col = "LapTime_s" if "LapTime_s" in gp_df.columns else "LapTime"
-    lap_times = pd.to_numeric(gp_df[lt_col], errors="coerce").dropna()
-    if "TrackStatus" in gp_df.columns:
-        clean_mask = gp_df["TrackStatus"].astype(str) == "1"
-        clean_times = lap_times[clean_mask] if clean_mask.sum() > 0 else lap_times
-    else:
-        clean_times = lap_times
     agent.session_meta = {
-        "fastest_lap_s": float(clean_times.min()) if len(clean_times) > 0 else 90.0,
         # The TRAINED per-cluster constant, not this race's own mean lap time. N04 built
         # lap_time_vs_cluster_mean by subtracting one constant per CLUSTER (standard
         # deviation 0.0 within a cluster); a race's own mean is a different quantity that
@@ -1168,6 +1265,8 @@ def predict_tire_range(
     results = []
     for _, row in drv_df.iterrows():
         lap = int(row["LapNumber"])
+        observed = _observed_laps(gp_df, lap, request.year)
+        row = observed.loc[row.name]
         compound = str(row.get("Compound", ""))
         tyre_life = int(row["TyreLife"]) if not pd.isna(row.get("TyreLife")) else 0
         actual = (
@@ -1179,6 +1278,8 @@ def predict_tire_range(
 
         pred = None
         try:
+            agent.laps_df = _decision_weather_frame(observed, request.driver, lap, request.year)
+            agent.session_meta["fastest_lap_s"] = _fastest_observed_lap(observed)
             compound_id = (
                 compound
                 if compound.startswith("C")
@@ -1188,8 +1289,12 @@ def predict_tire_range(
             # is this driver's current stint up to this lap, not every stint on the
             # compound and not future laps (#449/#485). Set per lap since the loop walks
             # the stint forward.
-            if not pd.isna(row.get("Stint")):
-                agent.session_meta[f"{request.driver}_stint"] = int(row["Stint"])
+            stint_key = f"{request.driver}_stint"
+            stint_number = _int_or_none(row.get("Stint"))
+            if stint_number is None:
+                agent.session_meta.pop(stint_key, None)
+            else:
+                agent.session_meta[stint_key] = stint_number
             # _get_driver_stint matches this against the raw Compound column;
             # `compound_id` above is the separate, normalized model lookup key.
             agent.session_meta[f"{request.driver}_compound"] = (
@@ -1547,9 +1652,6 @@ def recommend_strategy(
 # ---------------------------------------------------------------------------
 # Radio corpus endpoints — query pre-built radio data from parquet
 # ---------------------------------------------------------------------------
-
-# GP name → slug resolver (shared with CLI and radio runner)
-from src.f1_strat_manager.gp_slugs import COUNTRY_SLUG_BY_GP
 
 
 def _driver_number_to_code(year: int = 2025) -> dict:

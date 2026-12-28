@@ -147,7 +147,7 @@ def test_explicit_gp_can_scope_without_a_lap_state():
     assert _is_scope_call(call)
 
 
-def test_tire_range_assigns_a_gp_filtered_frame_to_the_agent():
+def test_tire_range_assigns_a_gp_filtered_decision_prefix_to_the_agent():
     path = Path(__file__).resolve().parents[1] / "backend/api/v1/endpoints/strategy.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     route = next(
@@ -170,13 +170,13 @@ def test_tire_range_assigns_a_gp_filtered_frame_to_the_agent():
     ]
     assert len(frame_assignments) == 1
     frame = frame_assignments[0].value
-    assert (
-        isinstance(frame, ast.Call)
-        and isinstance(frame.func, ast.Attribute)
-        and frame.func.attr == "copy"
-        and isinstance(frame.func.value, ast.Name)
-        and frame.func.value.id == "gp_df"
+    assert ast.unparse(frame) == "_decision_weather_frame(observed, request.driver, lap, request.year)"
+    prefix = next(
+        node for node in ast.walk(route)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "observed" for target in node.targets)
     )
+    assert ast.unparse(prefix.value) == "_observed_laps(gp_df, lap, request.year)"
 
     race_assignments = [
         node
@@ -189,4 +189,4 @@ def test_tire_range_assigns_a_gp_filtered_frame_to_the_agent():
     assert "GP_Name" in race_filter
     assert "_resolve_gp_key" in race_filter
     assert "request.gp" in race_filter
-    assert race_assignments[0].lineno < frame_assignments[0].lineno
+    assert race_assignments[0].lineno < prefix.lineno < frame_assignments[0].lineno
