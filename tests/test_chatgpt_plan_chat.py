@@ -216,8 +216,13 @@ def test_report_compacts_history_and_preserves_typed_evidence(wire, chat_app_cli
     assert current.endswith("Genera el informe")
 
 
+@pytest.mark.parametrize(
+    ("route", "stream_tokens"),
+    [("tool-message", False), ("tool-message-stream", True)],
+    ids=["json", "sse"],
+)
 def test_real_mcp_dispatch_replays_call_once_under_the_pinned_account(
-    wire, monkeypatch, chat_app_client
+    wire, monkeypatch, chat_app_client, route, stream_tokens
 ):
     from backend import mcp_tools
     from backend.services.chatbot import mcp_bridge
@@ -258,18 +263,31 @@ def test_real_mcp_dispatch_replays_call_once_under_the_pinned_account(
         after_post=change_default_selection,
     )
     response = chat_app_client.post(
-        f"{CHAT}/tool-message-stream", json={"text": "Vueltas de VER", "stream_tokens": True}
+        f"{CHAT}/{route}", json={"text": "Vueltas de VER", "stream_tokens": stream_tokens}
     )
     assert response.status_code == 200
-    events = parse_sse(response.text)
-    assert [payload["token"] for name, payload in events if name == "token"] == [
-        "Hasta ",
-        "la vuelta 55.",
-    ]
-    assert [
-        payload["tool_result"]["data"] for name, payload in events if name == "tool_result"
-    ] == [{"driver": "VER", "last": 55}]
-    assert events[-1] == ("done", {"llm_model": "chat-model", "tokens_used": None})
+    if route == "tool-message-stream":
+        events = parse_sse(response.text)
+        assert [name for name, _ in events] == [
+            "stage", "stage", "stage", "tool_result", "stage", "token", "token", "done",
+        ]
+        result = events[3][1]["tool_result"]
+        assert [payload["token"] for name, payload in events if name == "token"] == [
+            "Hasta ",
+            "la vuelta 55.",
+        ]
+        assert events[-1] == ("done", {"llm_model": "chat-model", "tokens_used": None})
+    else:
+        body = response.json()
+        assert body["llm_model"] == "chat-model"
+        assert body["response"] == "Hasta la vuelta 55."
+        result = body["tool_result"]
+    assert result == {
+        "tool_name": "get_lap_range",
+        "display_type": "text",
+        "data": {"driver": "VER", "last": 55},
+        "summary": "Tool completed.",
+    }
     assert observed == [("VER", SELECTION)]
     routing, summary = requests
     assert routing["tools"][0]["tools"][0]["name"] == "get_lap_range"

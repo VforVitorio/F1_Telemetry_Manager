@@ -206,7 +206,7 @@ class ToolResultData(BaseModel):
     tool_name: str = Field(..., description="Which tool produced this result.")
     display_type: DisplayType = Field(..., description="Rendering hint for the frontend.")
     data: dict[str, Any] = Field(default_factory=dict, description="Agent output payload.")
-    summary: str = Field("", description="Natural-language summary produced by LM Studio.")
+    summary: str = Field("", description="Short local summary of the tool result.")
 
 
 # ---------------------------------------------------------------------------

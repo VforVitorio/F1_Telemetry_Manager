@@ -189,26 +189,68 @@ function renderReports() {
   render(<ReportsPanel activeChat={useChatStore.getState().chats[chat]} />)
 }
 
-it('pins the verified selection on report requests', async () => {
+it('keeps the streamed summary in chat and sends structured evidence with the pinned selection', async () => {
+  const toolResult = {
+    tool_name: 'get_race_data',
+    display_type: 'chart',
+    data: [{ lap: 3, delta: null }],
+    summary: '1 item returned.',
+  }
+  const frames = [
+    `event: tool_result\ndata: ${JSON.stringify({ tool_result: toolResult })}\n\n`,
+    'event: done\ndata: {}\n\n',
+  ].join('')
   const fetch = vi
     .fn()
     .mockResolvedValueOnce(Response.json(status))
+    .mockResolvedValueOnce(new Response(frames))
+    .mockResolvedValueOnce(Response.json(status))
     .mockResolvedValueOnce(Response.json({ response: 'Report' }))
+  vi.stubGlobal('fetch', fetch)
+  const { result, chat } = start()
+  await waitFor(() => expect(result.current.turn?.status).toBe('done'))
+  const activeChat = useChatStore.getState().chats[chat]
+  expect(activeChat.messages.at(-1)).toMatchObject({
+    role: 'assistant',
+    content: toolResult.summary,
+    toolResult: { tool_name: toolResult.tool_name, data: { items: toolResult.data } },
+  })
+  render(<ReportsPanel activeChat={activeChat} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Generate report' }))
+  expect(screen.getByRole('button', { name: 'Generating…' })).toBeDisabled()
+  expect(await screen.findByRole('button', { name: 'Generate report' })).toBeEnabled()
+  expect(useChatStore.getState().reports).toMatchObject([{ content: 'Report' }])
+  expect(fetch).toHaveBeenCalledTimes(4)
+  expect(fetch.mock.calls[1][0]).toBe('/api/v1/chat/tool-message-stream')
+  const [path, request] = fetch.mock.calls[3]
+  expect(path).toBe('/api/v1/chat/tool-message')
+  expect(request.headers['X-StratLab-Account']).toBe(id)
+  expect(JSON.parse(request.headers['X-StratLab-Selection'])).toEqual(['fast', 'low', null, null])
+  expect(JSON.parse(request.body).chat_history).toEqual([
+    { role: 'user', content: 'test question' },
+    {
+      role: 'user',
+      type: 'report_tool_result',
+      tool_name: toolResult.tool_name,
+      content: { data: { items: toolResult.data } },
+    },
+  ])
+})
+
+it.each(['', 'Metrics returned.'])('does not save a missing report: %s', async (response) => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json(status))
+    .mockResolvedValueOnce(
+      Response.json({ response, tool_result: { summary: 'Metrics returned.' } }),
+    )
   vi.stubGlobal('fetch', fetch)
   renderReports()
   fireEvent.click(screen.getByRole('button', { name: 'Generate report' }))
   expect(screen.getByRole('button', { name: 'Generating…' })).toBeDisabled()
   expect(await screen.findByRole('button', { name: 'Generate report' })).toBeEnabled()
-  expect(useChatStore.getState().reports).toMatchObject([{ content: 'Report' }])
   expect(fetch).toHaveBeenCalledTimes(2)
-  expect(fetch.mock.calls[1][0]).toBe('/api/v1/chat/tool-message')
-  expect(fetch.mock.calls[1][1].headers['X-StratLab-Account']).toBe(id)
-  expect(JSON.parse(fetch.mock.calls[1][1].headers['X-StratLab-Selection'])).toEqual([
-    'fast',
-    'low',
-    null,
-    null,
-  ])
+  expect(useChatStore.getState().reports).toEqual([])
 })
 
 it('rejects a stale effort before submitting report history', async () => {

@@ -1861,7 +1861,9 @@ class SimulateRequest(BaseModel):
     gp: str
     driver: str
     team: str
-    driver2: Optional[str] = None
+    driver2: Optional[str] = Field(
+        None, description="Optional rival driver code accepted for compatibility and ignored."
+    )
     lap_range: Optional[tuple[int, int]] = None
     risk_tolerance: float = Field(0.5, ge=0.0, le=1.0)
     no_llm: bool = False
