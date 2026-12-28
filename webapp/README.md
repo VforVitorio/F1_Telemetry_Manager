@@ -28,10 +28,15 @@ in `nginx.conf`, so the client is always same-origin (zero CORS).
 ```bash
 bun run typecheck  # tsc -b
 bun run lint       # oxlint
-bun run test       # vitest run
+npm run test       # Vitest on Node
 bun run build      # tsc -b && vite build -> dist/
 bun run format:check
 ```
+
+For a local comparison, put Bun 1.5.0 on PATH and run `npm run test:bun` with
+the existing dependencies installed. This runs the same Vitest suite on Bun
+with four isolated worker threads. Files marked `@vitest-environment node`
+run without a DOM. UI tests use jsdom.
 
 ## Docker
 

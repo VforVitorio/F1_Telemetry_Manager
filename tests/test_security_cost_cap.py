@@ -1,4 +1,4 @@
-"""A3 — server-side max_tokens clamp + 1-tool-per-turn invariant (issue #224).
+"""Server-side max_tokens clamp (issue #224).
 
 Hermetic: the provider call is spied, so the clamped budget is asserted on what
 the engine would send, with no real LLM and no FakeOpenAI socket.
@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from backend.core.config import chat_max_tokens, clamp_max_tokens
 from backend.services.chatbot import chat_engine
-
 
 # ---------------------------------------------------------------------------
 # The cap + clamp helpers
@@ -55,18 +54,3 @@ async def test_stream_response_clamps_provider_budget(monkeypatch):
         )
     ]
     assert captured["max_tokens"] == 256  # 8192 clamped to the cap
-
-
-# ---------------------------------------------------------------------------
-# 1-tool-per-turn invariant
-# ---------------------------------------------------------------------------
-
-def test_only_the_first_tool_call_is_taken():
-    assert chat_engine._MAX_TOOLS_PER_TURN == 1
-    message = {
-        "tool_calls": [
-            {"id": "a", "function": {"name": "predict_pace"}},
-            {"id": "b", "function": {"name": "predict_tire"}},
-        ]
-    }
-    assert chat_engine._first_tool_call(message)["id"] == "a"

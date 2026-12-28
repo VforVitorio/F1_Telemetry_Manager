@@ -90,7 +90,7 @@ def fake_openai(monkeypatch):
 
 
 @pytest.fixture
-def chat_app_client():
+def chat_app_client(request):
     """A ``TestClient`` over a bare FastAPI app mounting only the chat router.
 
     Mirrors the per-router isolation pattern (one router per app) so a chat
@@ -104,5 +104,6 @@ def chat_app_client():
 
     app = FastAPI()
     app.include_router(chat.router, prefix="/api/v1")
-    with TestClient(app) as client:
+    # The router's rate limit buckets outlive each app and are keyed by peer.
+    with TestClient(app, client=(request.node.nodeid, 50000)) as client:
         yield client

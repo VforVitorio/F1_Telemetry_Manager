@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import type { EventSourceMessage } from 'eventsource-parser'
 import { postStream, SseError } from './sse'
@@ -43,35 +44,39 @@ describe('postStream', () => {
     expect(events[1].data).toBe('hello')
   })
 
-  it('routes a non-ok response to onError and rejects', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(new Response('nope', { status: 500, statusText: 'Server Error' })),
-    )
+  it.each([
+    { status: 429, statusText: 'Too Many Requests', subscribe: false },
+    { status: 500, statusText: 'Server Error', subscribe: true },
+  ])(
+    'rejects HTTP $status with an exact SseError (subscribed: $subscribe)',
+    async ({ status, statusText, subscribe }) => {
+      const fetch = vi.fn().mockResolvedValue(new Response('nope', { status, statusText }))
+      vi.stubGlobal('fetch', fetch)
+      const onError = vi.fn()
+      const pending = postStream(
+        '/api/v1/x',
+        {},
+        {
+          onEvent: () => {},
+          ...(subscribe ? { onError } : {}),
+        },
+      )
+      const error = await pending.catch((reason: unknown) => reason)
 
-    const onError = vi.fn()
-    await expect(postStream('/api/v1/x', {}, { onEvent: () => {}, onError })).rejects.toThrow(/500/)
-    expect(onError).toHaveBeenCalledOnce()
-  })
-
-  it('rejects with a typed SseError carrying the real status code', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi
-        .fn()
-        .mockResolvedValue(
-          new Response('too many requests', { status: 429, statusText: 'Too Many Requests' }),
-        ),
-    )
-
-    await expect(postStream('/api/v1/x', {}, { onEvent: () => {} })).rejects.toMatchObject({
-      name: 'SseError',
-      status: 429,
-    })
-    await expect(postStream('/api/v1/x', {}, { onEvent: () => {} })).rejects.toBeInstanceOf(
-      SseError,
-    )
-  })
+      await expect(pending).rejects.toBe(error)
+      expect(fetch).toHaveBeenCalledOnce()
+      expect(error).toBeInstanceOf(SseError)
+      expect(error).toMatchObject({
+        name: 'SseError',
+        status,
+        message: `SSE request failed: ${status} ${statusText}`,
+      })
+      if (subscribe) {
+        expect(onError).toHaveBeenCalledOnce()
+        expect(onError.mock.calls[0][0]).toBe(error)
+      }
+    },
+  )
 
   it('swallows an aborted stream (Stop button) without erroring', async () => {
     const controller = new AbortController()

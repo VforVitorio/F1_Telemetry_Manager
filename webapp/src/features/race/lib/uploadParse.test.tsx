@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { RaceRecord } from '@/lib/api/race'
 import { ToastProvider } from '@/components/Toast'
@@ -15,7 +15,10 @@ import {
   validateParquetShape,
 } from './uploadParse'
 
-afterEach(() => useRaceStore.getState().clearUpload())
+afterEach(() => {
+  cleanup()
+  useRaceStore.getState().clearUpload()
+})
 
 const ONE_ROW_PARQUET_BASE64 =
   'UEFSMRUEFQ4VEkwVAhUAEgAABxgDAAAATk9SFQAVEhUWLBUCFRAVBhUGHDYAKANOT1IYA05PUhERAAAACSACAAAAAgEBAgAVBBUQFRRMFQIVABIAAAgcAAAAAACgVEAVABUSFRYsFQIVEBUGFQYcGAgAAAAAAKBUQBgIAAAAAACgVEAWACgIAAAAAACgVEAYCAAAAAAAoFRAEREAAAAJIAIAAAACAQECABUEFRIVFkwVAhUAEgAACSAFAAAATW9uemEVABUSFRYsFQIVEBUGFQYcNgAoBU1vbnphGAVNb256YRERAAAACSACAAAAAgEBAgAVBBlMNQAYBnNjaGVtYRUGABUMJQIYBkRyaXZlciUATBwAAAAVCiUCGAlMYXBUaW1lX3MAFQwlAhgHR1BfTmFtZSUATBwAAAAWAhkcGTwmABwVDBk1AAYQGRgGRHJpdmVyFQIWAhZ+FoYBJjYmCBw2ACgDTk9SGANOT1IREQAZLBUEFQAVAgAVABUQFQIAPBYGGQYZJgACAAAAJgAcFQoZNQAGEBkYCUxhcFRpbWVfcxUCFgIWvAEWxAEmvgEmjgEcGAgAAAAAAKBUQBgIAAAAAACgVEAWACgIAAAAAACgVEAYCAAAAAAAoFRAEREAGSwVBBUAFQIAFQAVEBUCADwpBhkmAAIAAAAmABwVDBk1AAYQGRgHR1BfTmFtZRUCFgIWigEWkgEmhAMm0gIcNgAoBU1vbnphGAVNb256YRERABksFQQVABUCABUAFRAVAgA8FgoZBhkmAAIAAAAWxAMWAiYIFtwDABkcGAxBUlJPVzpzY2hlbWEYrAIvLy8vLzlnQUFBQVFBQUFBQUFBS0FBd0FCZ0FGQUFnQUNnQUFBQUFCQkFBTUFBQUFDQUFJQUFBQUJBQUlBQUFBQkFBQUFBTUFBQUI0QUFBQU1BQUFBQVFBQUFDay8vLy9BQUFCQlJBQUFBQVlBQUFBQkFBQUFBQUFBQUFIQUFBQVJIQnBUbUZ0WlFDVS8vLy96UC8vL3dBQUFRTVFBQUFBSUFBQUFBUUFBQUFBQUFBQUNRQUFBRXhoY0ZScGJXVmZjd0FHQUFnQUJnQUdBQUFBQUFBQ0FCQUFGQUFJQUFZQUJ3QU1BQUFBRUFBUUFBQUFBQUFCQlJBQUFBQWNBQUFBQkFBQUFBQUFBQUFHQUFBQVJISnBkbVZ5QUFBRUFBUUFCQUFBQUFBQUFBQT0AGCBwYXJxdWV0LWNwcC1hcnJvdyB2ZXJzaW9uIDIzLjAuMRk8HAAAHAAAHAAAANUCAABQQVIx'
@@ -197,11 +200,13 @@ describe('parseUploadedFile', () => {
         <RaceContextExtras loaded={null} />
       </ToastProvider>,
     )
-    fireEvent.change(screen.getByLabelText(/Drop a CSV or parquet file/), {
-      target: { files: [oversized] },
+    const input = screen.getByLabelText(/Drop a CSV or parquet file/)
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [oversized] } })
     })
 
     expect(await screen.findByText('Could not parse file')).toBeInTheDocument()
+    expect(await screen.findByLabelText(/Drop a CSV or parquet file/)).toBeEnabled()
     expect(useRaceStore.getState().upload).toEqual({ name: 'previous.csv', rows: previousRows })
   })
 
@@ -216,11 +221,15 @@ describe('parseUploadedFile', () => {
         <RaceContextExtras loaded={null} />
       </ToastProvider>,
     )
-    fireEvent.change(screen.getByLabelText(/Drop a CSV or parquet file/), {
-      target: { files: [parquetFile(RLE_BOMB_PARQUET_BASE64, 'rle-bomb.parquet')] },
+    const input = screen.getByLabelText(/Drop a CSV or parquet file/)
+    await act(async () => {
+      fireEvent.change(input, {
+        target: { files: [parquetFile(RLE_BOMB_PARQUET_BASE64, 'rle-bomb.parquet')] },
+      })
     })
 
     expect(await screen.findByText('Could not parse file')).toBeInTheDocument()
+    expect(await screen.findByLabelText(/Drop a CSV or parquet file/)).toBeEnabled()
     expect(useRaceStore.getState().upload).toEqual({ name: 'previous.csv', rows: previousRows })
   })
 })

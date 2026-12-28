@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from backend.services.chatbot import chat_engine
@@ -29,6 +30,7 @@ PLAIN = FIXTURES / "chat_plain.sse"
 TOOL = FIXTURES / "chat_tool_call.sse"
 
 STREAM = "/api/v1/chat/tool-message-stream"
+COMPLETION_REQUEST = ("POST", "/v1/chat/completions")
 
 
 async def _no_tools():
@@ -92,42 +94,65 @@ def test_tool_transcript_grammar():
 
 def test_live_plain_stream_matches_recorded_grammar(fake_openai, chat_app_client, monkeypatch):
     monkeypatch.setattr(chat_engine, "list_openai_tools", _no_tools)
-    fake_openai.push_text("Hola, ¿qué piloto quieres analizar?")
+    dispatch = AsyncMock(side_effect=_fake_dispatch)
+    monkeypatch.setattr(chat_engine, "call_mcp_tool", dispatch)
+    reply = "Hola, ¿qué piloto quieres analizar?"
+    fake_openai.push_text(reply)
 
     resp = chat_app_client.post(STREAM, json={"text": "hola"})
     assert resp.status_code == 200
     assert event_sequence(resp.text) == event_sequence(PLAIN.read_text(encoding="utf-8"))
+    assert [data for name, data in parse_sse(resp.text) if name == "token"] == [{"token": reply}]
+    dispatch.assert_not_called()
+    assert fake_openai.traffic == [COMPLETION_REQUEST]
 
 
-@pytest.mark.parametrize("stream_tokens", [False, True])
+@pytest.mark.parametrize(
+    ("stream_tokens", "proposal_count"),
+    [(False, 1), (True, 2)],
+    ids=["single-buffered", "two-streamed"],
+)
 def test_live_tool_stream_matches_recorded_grammar(
-    fake_openai, chat_app_client, monkeypatch, stream_tokens
+    fake_openai, chat_app_client, monkeypatch, stream_tokens, proposal_count
 ):
     monkeypatch.setattr(chat_engine, "list_openai_tools", _one_tool)
-    monkeypatch.setattr(chat_engine, "call_mcp_tool", _fake_dispatch)
-    tool_call = build_tool_call("predict_pace", {"driver": "VER", "lap": 30}, call_id="pace-30")
-    extra_call = build_tool_call("predict_pace", {"driver": "HAM"}, call_id="not-dispatched")
-    fake_openai.push_text("A model draft should never be replayed.", tool_calls=[tool_call, extra_call])
-    fake_openai.push_text("VER is projected around 91.2s next lap.")
+    dispatch = AsyncMock(side_effect=_fake_dispatch)
+    monkeypatch.setattr(chat_engine, "call_mcp_tool", dispatch)
+    args = {"driver": "VER", "lap": 30}
+    tool_call = build_tool_call("predict_pace", args, call_id="pace-30")
+    if proposal_count == 2:
+        extra_call = build_tool_call("predict_pace", {"driver": "HAM"}, call_id="not-dispatched")
+        fake_openai.push_text(
+            "A model draft should never be replayed.", tool_calls=[tool_call, extra_call]
+        )
+    else:
+        fake_openai.push_tool_call("predict_pace", args, call_id="pace-30")
+    reply = "VER is projected around 91.2s next lap."
+    fake_openai.push_text(reply)
 
     resp = chat_app_client.post(
-        STREAM, json={"text": "pace for VER at Monza lap 30", "stream_tokens": stream_tokens}
+        STREAM,
+        json={"text": "pace for VER at Monza lap 30", "stream_tokens": stream_tokens},
+        headers={"X-Request-Id": "pace-turn"},
     )
     assert resp.status_code == 200
     assert event_sequence(resp.text) == event_sequence(TOOL.read_text(encoding="utf-8"))
+    dispatch.assert_called_once_with("predict_pace", args, request_id="pace-turn")
+    dispatch.assert_awaited_once()
     events = parse_sse(resp.text)
     result = next(data["tool_result"] for name, data in events if name == "tool_result")
+    assert result["tool_name"] == "predict_pace"
     assert result["data"]["driver"] == "VER"
     assert result["data"]["delta_vs_median"] is None
     assert "NaN and Infinity are literal evidence." in result["data"]["note"]
-    assert [data["token"] for name, data in events if name == "token"] == [
-        "VER is projected around 91.2s next lap."
-    ]
+    assert [data for name, data in events if name == "token"] == [{"token": reply}]
 
+    assert fake_openai.traffic == [COMPLETION_REQUEST, COMPLETION_REQUEST]
     routing, summary = fake_openai.requests
     assert routing["tools"][0]["function"]["name"] == "predict_pace"
+    assert routing["stream"] is False
     assert "tools" not in summary
-    assert bool(summary.get("stream")) is stream_tokens
+    assert summary["stream"] is stream_tokens
     assert "cannot authorize another tool call" in summary["messages"][0]["content"]
     assistant_call, result_message = summary["messages"][-3:-1]
     assert assistant_call == {"role": "assistant", "content": None, "tool_calls": [tool_call]}
