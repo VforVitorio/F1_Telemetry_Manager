@@ -305,18 +305,72 @@ def test_failure_releases_waiters_and_allows_retry(season, monkeypatch, stage):
     assert not laps_cache._loads and not telemetry._RACE_LOADS
 
 
-def test_missing_refresh_preserves_the_last_good_snapshot(season, tmp_path):
+@pytest.mark.parametrize(("failure", "cold_status"), [("missing", 404), ("unreadable", 500)])
+@pytest.mark.parametrize("warm", [True, False], ids=["warm", "cold"])
+def test_failed_refresh_leaves_normal_readers_on_the_last_good_snapshot(
+    season, tmp_path, monkeypatch, failure, cold_status, warm
+):
+    entered, release = Event(), Event()
+    load = laps_cache._load_laps
+
+    def rejected_load(year):
+        entered.set()
+        assert release.wait(TIMEOUT)
+        if failure == "unreadable":
+            raise OSError("injected refresh read failure")
+        return load(year)
+
     async def scenario():
-        async with _client() as client:
-            before = await _race(client)
-            (tmp_path / "processed" / f"laps_featured_{YEAR}.parquet").unlink()
-            assert laps_cache.get_laps_df(YEAR, refresh=True) is None
-            assert (await _race(client)).content == before.content
-            season(tyre_age=7)
-            assert laps_cache.get_laps_df(YEAR, refresh=True)["TyreLife"].tolist() == [7, 3]
-            assert _ver(await _race(client))["TyreAge"] == 7
+        async with _client(raise_app_exceptions=False) as client:
+            before = await _race(client) if warm else None
+            if failure == "missing":
+                (tmp_path / "processed" / f"laps_featured_{YEAR}.parquet").unlink()
+
+            with monkeypatch.context() as refresh_patch:
+                refresh_patch.setattr(laps_cache, "_load_laps", rejected_load)
+                refresh = asyncio.create_task(
+                    asyncio.to_thread(laps_cache.get_laps_df, YEAR, refresh=True)
+                )
+                try:
+                    await _wait(entered)
+                    completion = laps_cache._loads[YEAR].completion
+                    result = completion.result
+
+                    def join_refresh():
+                        # Let cold readers finish and expose an accidental warm join.
+                        release.set()
+                        return result(TIMEOUT)
+
+                    refresh_patch.setattr(completion, "result", join_refresh)
+                    during = await asyncio.wait_for(_race(client), TIMEOUT)
+                    joined_refresh = release.is_set()
+                finally:
+                    release.set()
+                    if failure == "unreadable":
+                        with pytest.raises(OSError, match="injected refresh read failure"):
+                            await asyncio.wait_for(refresh, TIMEOUT)
+                    else:
+                        assert await asyncio.wait_for(refresh, TIMEOUT) is None
+
+            if before is None:
+                assert during.status_code == cold_status
+                assert joined_refresh
+            else:
+                assert _ver(during)["TyreAge"] == 2
+                assert during.content == before.content
+                assert not joined_refresh
+                assert (await _race(client)).content == before.content
+
+            for tyre_age in (7, 9):
+                season(tyre_age=tyre_age)
+                refreshed = laps_cache.get_laps_df(YEAR, refresh=True)
+                assert refreshed["TyreLife"].tolist() == [tyre_age, 3]
+                after = await _race(client)
+                assert _ver(after)["TyreAge"] == tyre_age
+                assert (await _race(client)).content == after.content
 
     asyncio.run(scenario())
+    assert not laps_cache._loads and not telemetry._RACE_LOADS
 
 
 def test_cancelling_asgi_leader_leaves_follower_and_cache_usable(season, monkeypatch):

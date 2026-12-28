@@ -74,12 +74,13 @@ def get_laps_df(year: int = 2025, *, refresh: bool = False) -> Optional[pd.DataF
 def _get_laps_snapshot(year: int, *, refresh: bool = False) -> Optional[pd.DataFrame]:
     """Borrow a read-only snapshot, sharing one load per season and refresh."""
     with _CACHE_LOCK:
+        # Keep serving the last good snapshot while a refresh loads its replacement.
+        if not refresh and year in _cache:
+            return _cache[year]
         pending = _loads.get(year)
         if pending is not None and (not refresh or pending.refresh):
             load = pending
             leader = False
-        elif not refresh and year in _cache:
-            return _cache[year]
         else:
             # A refresh supersedes a cold load that started before the data changed.
             load = _loads[year] = _SeasonLoad(refresh)
