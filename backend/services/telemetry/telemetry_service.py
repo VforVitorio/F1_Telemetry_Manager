@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 
 from .fastf1_client import SessionData
+from .telemetry_index import indexed_drivers, indexed_event, indexed_gps
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,7 @@ def get_telemetry_data_from_db(year: int, gp: str, session: str, drivers: list):
 
 def get_available_gps(year: int) -> List[str]:
     """
-    Get list of available Grand Prix for a year using FastF1.
+    Get the Grand Prix calendar from the bundled index or FastF1.
 
     Args:
         year: Season year (e.g., 2024)
@@ -44,6 +45,10 @@ def get_available_gps(year: int) -> List[str]:
     Returns:
         List of GP names
     """
+    indexed = indexed_gps(year)
+    if indexed is not None:
+        return indexed
+
     try:
         schedule = fastf1.get_event_schedule(year)
         # Filter events that are GPs (exclude testing)
@@ -68,6 +73,10 @@ def get_available_sessions(year: int, gp: str) -> List[str]:
     Returns:
         List of available session names
     """
+    indexed = indexed_event(year, gp)
+    if indexed is not None:
+        return list(indexed["sessions"])
+
     try:
         # Standard F1 sessions including Sprint format
         # FP1, FP2, FP3: Free Practice sessions
@@ -106,6 +115,10 @@ def get_available_drivers(year: int, gp: str, session: str) -> List[Dict[str, st
     Returns:
         List of dicts with 'code' and 'name' for each driver
     """
+    indexed = indexed_drivers(year, gp, session)
+    if indexed is not None:
+        return indexed
+
     try:
         session_data = SessionData(year=year, circuit=gp, current_session=session)
         laps = session_data.session_data.laps
