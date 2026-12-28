@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Unit tests for the race_processing.py ports. Expected values are derived by
 // hand from the Python algorithm. The load-bearing case is the null-gap guard:
 // pandas treats `NaN < 2.0` as False, but a bare TS `null < 2` coerces to 0 and

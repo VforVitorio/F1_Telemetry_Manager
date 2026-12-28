@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Unit tests for trackDraw.ts's pure helpers only — the predicates and colour
 // mappers that decide WHAT to draw. The actual canvas painting (drawStaticLayer/
 // drawDynamicLayer) is DOM/canvas behaviour with no meaningful jsdom 2D context;

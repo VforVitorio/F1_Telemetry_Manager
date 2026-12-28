@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Golden-fixture test for the replay math port.
 //
 // The fixture is the REAL output of the production Python

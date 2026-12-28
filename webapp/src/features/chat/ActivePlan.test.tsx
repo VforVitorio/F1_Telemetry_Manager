@@ -1,5 +1,14 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:5188/chat"}
-import { fireEvent, render, screen, renderHook, act, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ReportsPanel } from './components/ReportsPanel'
@@ -28,6 +37,7 @@ const status = {
   selection,
 }
 afterEach(() => {
+  cleanup()
   vi.unstubAllGlobals()
   changePlan(null, true)
 })
@@ -141,7 +151,10 @@ it('pins the verified selection on report requests', async () => {
     .mockResolvedValueOnce(Response.json({ response: 'Report' }))
   vi.stubGlobal('fetch', fetch)
   renderReports()
-  await act(async () => fireEvent.click(screen.getByText('Generate report')))
+  fireEvent.click(screen.getByRole('button', { name: 'Generate report' }))
+  expect(screen.getByRole('button', { name: 'Generating…' })).toBeDisabled()
+  expect(await screen.findByRole('button', { name: 'Generate report' })).toBeEnabled()
+  expect(useChatStore.getState().reports).toMatchObject([{ content: 'Report' }])
   expect(fetch).toHaveBeenCalledTimes(2)
   expect(fetch.mock.calls[1][0]).toBe('/api/v1/chat/tool-message')
   expect(fetch.mock.calls[1][1].headers['X-StratLab-Account']).toBe(id)
@@ -161,7 +174,9 @@ it('rejects a stale effort before submitting report history', async () => {
     )
   vi.stubGlobal('fetch', fetch)
   renderReports()
-  await act(async () => fireEvent.click(screen.getByText('Generate report')))
+  fireEvent.click(screen.getByRole('button', { name: 'Generate report' }))
+  expect(screen.getByRole('button', { name: 'Generating…' })).toBeDisabled()
+  expect(await screen.findByRole('button', { name: 'Generate report' })).toBeEnabled()
   expect(fetch).toHaveBeenCalledTimes(1)
   expect(useChatStore.getState().reports).toEqual([])
 })

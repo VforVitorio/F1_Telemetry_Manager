@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { longitudinalAccelG } from './channels'
 import type { LapTelemetry } from '@/lib/api/telemetry'

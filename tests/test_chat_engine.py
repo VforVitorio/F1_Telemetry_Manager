@@ -72,6 +72,7 @@ class TestFirstToolCall:
         assert _first_tool_call({"tool_calls": [tc]}) == tc
 
     def test_multiple_tool_calls_returns_first(self):
+        assert chat_engine._MAX_TOOLS_PER_TURN == 1
         tc1 = {"id": "t1", "function": {"name": "a", "arguments": "{}"}}
         tc2 = {"id": "t2", "function": {"name": "b", "arguments": "{}"}}
         assert _first_tool_call({"tool_calls": [tc1, tc2]}) == tc1

@@ -108,6 +108,12 @@ def build_tool_call(
 class _StubHandler(BaseHTTPRequestHandler):
     """Serves the two endpoints the app hits; all state lives on the server."""
 
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        self.server.traffic.append((self.command, self.path))  # type: ignore[attr-defined]
+        return True
+
     # Silence per-request stderr logging so the pytest output stays readable.
     def log_message(self, *args: Any) -> None:  # noqa: D401
         pass
@@ -174,6 +180,7 @@ class _StubHTTPServer(ThreadingHTTPServer):
         super().__init__(address, _StubHandler)
         self.script: deque[tuple[int, dict[str, Any]]] = deque()
         self.received: list[dict[str, Any]] = []
+        self.traffic: list[tuple[str, str]] = []
         self.default_response: tuple[int, dict[str, Any]] = (
             200,
             build_completion(content="(fake default reply)"),
@@ -194,7 +201,9 @@ class FakeOpenAIServer:
 
     def __init__(self, port: int = STUB_PORT) -> None:
         self._server = _StubHTTPServer((STUB_HOST, port))
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        )
         self._thread.start()
 
     # ---- scripting -------------------------------------------------------
@@ -227,6 +236,11 @@ class FakeOpenAIServer:
         return self._server.received
 
     @property
+    def traffic(self) -> list[tuple[str, str]]:
+        """Every parsed request method and path, including rejected requests."""
+        return self._server.traffic
+
+    @property
     def url(self) -> str:
         host, port = self._server.server_address
         return f"http://{host}:{port}/v1"
@@ -235,3 +249,5 @@ class FakeOpenAIServer:
     def shutdown(self) -> None:
         self._server.shutdown()
         self._server.server_close()
+        self._thread.join(timeout=1)
+        assert not self._thread.is_alive(), "FakeOpenAI server thread did not exit"
