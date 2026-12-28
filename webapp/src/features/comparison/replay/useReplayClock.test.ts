@@ -6,7 +6,7 @@
 // approximation of rAF). We assert direction + terminal state + callback
 // counts rather than exact sub-millisecond timings.
 
-import { act, renderHook } from '@testing-library/react'
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useReplayClock } from './useReplayClock'
 
@@ -57,6 +57,7 @@ describe('useReplayClock', () => {
   })
 
   afterEach(() => {
+    cleanup()
     vi.unstubAllGlobals()
   })
 
@@ -126,6 +127,7 @@ describe('useReplayClock', () => {
     act(() => raf.tick(1500)) // overshoots past duration once
 
     expect(onStatusChange).not.toHaveBeenCalledWith('finished')
+    expect(result.current.getTime()).toBe(0)
     expect(result.current.isPlaying()).toBe(true)
     expect(raf.frameCount()).toBe(1) // playback re-armed after the wrap
   })
@@ -182,6 +184,5 @@ describe('useReplayClock', () => {
 
     act(() => result.current.seek(50))
     expect(result.current.getTime()).toBe(0)
-    expect(Number.isNaN(result.current.getTime())).toBe(false)
   })
 })

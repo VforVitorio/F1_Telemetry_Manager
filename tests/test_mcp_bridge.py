@@ -10,26 +10,11 @@ backend.
 
 from __future__ import annotations
 
+import pytest
 from backend.services.chatbot.mcp_bridge import (
-    _normalize_input_schema,
     coerce_tool_arguments,
     to_openai_tool,
 )
-
-
-class TestNormalizeInputSchema:
-    """OpenAI requires ``parameters`` to always be an object schema."""
-
-    def test_dict_passes_through(self):
-        schema = {"type": "object", "properties": {"gp": {"type": "string"}}}
-        assert _normalize_input_schema(schema) == schema
-
-    def test_none_becomes_empty_object(self):
-        assert _normalize_input_schema(None) == {"type": "object", "properties": {}}
-
-    def test_non_dict_becomes_empty_object(self):
-        # Defensive: a malformed FastMCP entry should not crash the chat.
-        assert _normalize_input_schema("not a dict") == {"type": "object", "properties": {}}
 
 
 class TestToOpenaiTool:
@@ -52,8 +37,9 @@ class TestToOpenaiTool:
         tool = to_openai_tool("list_gps", None, None)
         assert tool["function"]["description"] == ""
 
-    def test_missing_schema_yields_empty_object(self):
-        tool = to_openai_tool("ping", "Health check", None)
+    @pytest.mark.parametrize("schema", [None, "not a dict"], ids=["missing", "malformed"])
+    def test_invalid_schema_yields_empty_object(self, schema):
+        tool = to_openai_tool("ping", "Health check", schema)
         assert tool["function"]["parameters"] == {"type": "object", "properties": {}}
 
 

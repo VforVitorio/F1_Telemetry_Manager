@@ -98,6 +98,9 @@ describe('DecisionBanner', () => {
     expect(screen.getByText('AGGRESSIVE')).toBeInTheDocument()
     expect(screen.getByText(/Box lap/)).toBeInTheDocument()
     expect(screen.getByText(/stint ends ~lap 52/)).toBeInTheDocument()
+    // Older payloads carry numeric scores without eligibility flags.
+    expect(screen.getByRole('img', { name: /Monte-Carlo scenario scores/ })).toBeVisible()
+    expect(screen.queryByText(/Not offered:/)).not.toBeInTheDocument()
   })
 
   it('degrades to the minimum hero call when optional fields are absent — no broken sections', () => {
@@ -133,22 +136,8 @@ describe('DecisionBanner with the projection schema', () => {
         onDownloadJson={vi.fn()}
       />,
     )
-    expect(screen.getByText(/Not offered:/)).toBeInTheDocument()
-    expect(screen.getByText(/UNDERCUT|OVERCUT/)).toBeInTheDocument()
+    expect(screen.getByText('Not offered: UNDERCUT, OVERCUT')).toBeVisible()
     expect(screen.queryByText(/undefined|NaN|null/)).not.toBeInTheDocument()
-  })
-
-  it('still renders the old all-numeric payload untouched', () => {
-    render(
-      <DecisionBanner
-        result={richResult}
-        lapState={lapState}
-        rival="LEC"
-        onDownloadJson={vi.fn()}
-      />,
-    )
-    // No projection fields present, so nothing is flagged as unoffered.
-    expect(screen.queryByText(/Not offered:/)).not.toBeInTheDocument()
   })
 
   it('survives every candidate being ineligible', () => {
@@ -180,6 +169,7 @@ describe('DecisionDetails', () => {
     expect(screen.getByText('Playbook')).toBeInTheDocument()
     expect(screen.getByText("Engineer's note")).toBeInTheDocument()
     expect(screen.getByText('Regulation context')).toBeInTheDocument()
+    expect(screen.getByText(/no memory of earlier calls in the race/)).toBeVisible()
   })
 
   it('degrades to a shorter brief when optional fields are absent — no broken sections', () => {
@@ -192,18 +182,6 @@ describe('DecisionDetails', () => {
     expect(screen.queryByText('Regulation context')).not.toBeInTheDocument()
     // Never leak literal null/undefined/NaN into the DOM.
     expect(screen.queryByText(/undefined|NaN|null/)).not.toBeInTheDocument()
-  })
-
-  it('says the brief has no memory of earlier calls, on every result shape', () => {
-    // The orchestrator keeps a per-race memory of its own previous calls and it
-    // measurably changes decisions. This tab cannot use it: `/recommend` answers
-    // one lap per request with nothing surviving between calls. That boundary is
-    // deliberate, and stating it stops the absence reading as a missing feature
-    // someone then "fixes" with a per-request accumulator on the endpoint side.
-    for (const result of [richResult, sparseResult]) {
-      const { unmount } = render(<DecisionDetails result={result} />)
-      expect(screen.getByText(/no memory of earlier calls in the race/)).toBeInTheDocument()
-      unmount()
-    }
+    expect(screen.getByText(/no memory of earlier calls in the race/)).toBeVisible()
   })
 })

@@ -115,6 +115,51 @@ it('marks a partial stream without done as interrupted', async () => {
   expect(localStorage.getItem('f1sl.chat')).toBeNull()
 })
 
+it.each(['', 'Partial answer'])(
+  'preserves the reply on Stop with %j already streamed',
+  async (text) => {
+    let signal: AbortSignal | undefined
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(status))
+      .mockImplementationOnce((_path: string, init: RequestInit) => {
+        signal = init.signal ?? undefined
+        return Promise.resolve(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                if (text) {
+                  const data = JSON.stringify({ token: text })
+                  controller.enqueue(new TextEncoder().encode(`event: token\ndata: ${data}\n\n`))
+                }
+                signal?.addEventListener('abort', () => {
+                  controller.error(new DOMException('Aborted', 'AbortError'))
+                })
+              },
+            }),
+          ),
+        )
+      })
+    vi.stubGlobal('fetch', fetch)
+
+    const { result, chat } = start()
+    await act(async () => {})
+    expect(result.current.isStreaming).toBe(true)
+    expect(signal?.aborted).toBe(false)
+    expect(useChatStore.getState().chats[chat].messages.at(-1)?.content).toBe(
+      text || 'test question',
+    )
+
+    await act(async () => result.current.stop())
+    expect(signal?.aborted).toBe(true)
+    expect(result.current.turn?.status).toBe('done')
+    expect(useChatStore.getState().chats[chat].messages.at(-1)).toMatchObject({
+      role: 'assistant',
+      content: `${text}\n\n_[Response stopped by user]_`,
+    })
+  },
+)
+
 it.each([
   { connection_id: second },
   { effort: 'high' },

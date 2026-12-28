@@ -30,7 +30,7 @@ describe('detectPitLaps', () => {
   it('never flags the first lap, and ignores a compound relabel while a stint is tracked', () => {
     const rows = [
       { lap: 1, stint: 1, compound: 'SOFT' },
-      { lap: 2, stint: 1, compound: 'SOFT' },
+      { lap: 2, stint: 1, compound: 'MEDIUM' },
     ]
     expect(detectPitLaps(rows, 'NOR')).toEqual([])
   })

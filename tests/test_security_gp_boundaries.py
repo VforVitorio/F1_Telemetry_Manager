@@ -43,11 +43,12 @@ BAD_GPS = [
 
 @pytest.fixture(scope="module")
 def mounted_client():
-    os.environ["F1_MCP_ENABLED"] = "true"
-    from backend.main import app
     from starlette.testclient import TestClient
 
     with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("F1_MCP_ENABLED", "true")
+        from backend.main import app
+
         patch.setenv("F1_API_KEY", "fictional-local-225")
         patch.setenv("F1_RATE_LIMIT_OFF", "1")
         with TestClient(app, headers={"X-API-Key": "fictional-local-225"}) as client:
@@ -294,6 +295,7 @@ def test_mounted_chat_provider_failure(
     fake_openai.push_error(500, MARKER)
     response = mounted_client.post(f"/api/v1/chat/{path}", json={"text": "hello"})
     assert response.status_code == status
+    assert "provider_unavailable" in response.text
     assert MARKER.split()[0] not in response.text
     assert MARKER not in caplog.text
     expected = (
@@ -552,15 +554,11 @@ def test_per_lap_failure_on_real_replay(mounted_client, tmp_path, monkeypatch, c
 def test_mcp_gp_rejected_before_agent_or_data(gp, monkeypatch):
     from backend import mcp_tools
 
-    entered = []
+    def forbidden(*args, **kwargs):
+        pytest.fail("A rejected MCP call entered the lap-state builder")
 
-    @mcp_tools._catch_tool_input_error
-    def caller(gp: str, year: int = 2025):
-        entered.append(True)
-        return strategy.get_lap_state(gp, "NOR", 1, year)
-
-    assert caller(gp) == "Unknown or invalid Grand Prix"
-    assert not entered
+    monkeypatch.setattr(mcp_tools, "_build_lap_state", forbidden)
+    assert mcp_tools.predict_pace(gp, "NOR", 1) == "Unknown or invalid Grand Prix"
 
 
 def test_recommend_rejects_gp_before_data_dependency(mounted_client, monkeypatch):

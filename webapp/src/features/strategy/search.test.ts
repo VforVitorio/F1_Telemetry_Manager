@@ -65,6 +65,7 @@ describe('applyStrategyPatch — cascade + no-op identity', () => {
     driver: 'NOR',
     rival: 'PIA',
     laps: [8, 28],
+    lap: 24,
     risk: 0.5,
   }
 
@@ -80,16 +81,23 @@ describe('applyStrategyPatch — cascade + no-op identity', () => {
       driver: undefined,
       rival: undefined,
       laps: undefined,
+      lap: undefined,
     })
   })
 
   it('clears rival/laps but keeps GP when the driver changes', () => {
     const next = applyStrategyPatch(base, { driver: 'VER' })
-    expect(next).toMatchObject({ gp: 'GP', driver: 'VER', rival: undefined, laps: undefined })
+    expect(next).toMatchObject({
+      gp: 'GP',
+      driver: 'VER',
+      rival: undefined,
+      laps: undefined,
+      lap: undefined,
+    })
   })
 
-  it('drops a rival that would equal the new driver', () => {
-    const next = applyStrategyPatch({ ...base, rival: 'VER' }, { driver: 'VER' })
+  it('drops a directly selected rival equal to the current driver', () => {
+    const next = applyStrategyPatch(base, { rival: 'NOR' })
     expect(next.rival).toBeUndefined()
   })
 })
@@ -110,9 +118,8 @@ describe('lap decision cursor — clamp + cascade', () => {
     expect(validateStrategySearch({ gp: 'GP', driver: 'VER', laps: '8-28', lap: '1' }).lap).toBe(8)
   })
 
-  it('drops the cursor when the driver changes and re-clamps when the window shrinks', () => {
+  it('re-clamps the cursor when the window shrinks', () => {
     const base = { gp: 'GP', driver: 'VER', laps: [8, 28] as [number, number], lap: 24, risk: 0.5 }
-    expect(applyStrategyPatch(base, { driver: 'NOR' }).lap).toBeUndefined()
     expect(applyStrategyPatch(base, { laps: [8, 20] }).lap).toBe(20)
   })
 

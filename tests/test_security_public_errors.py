@@ -54,7 +54,7 @@ def test_tool_failures_safe_before_summary(
     async def failing_tool(name, args, *, request_id=None):
         if returned_error:
             return {"error": MARKER, "detail": MARKER}
-        raise FileNotFoundError(MARKER)
+        raise RuntimeError(MARKER)
 
     monkeypatch.setattr(chat_engine, "list_openai_tools", tools)
     monkeypatch.setattr(chat_engine, "call_mcp_tool", failing_tool)
@@ -65,8 +65,11 @@ def test_tool_failures_safe_before_summary(
     assert response.status_code == 200
     assert "tool_failed" in response.text
     assert MARKER.split()[0] not in response.text
-    assert MARKER.split()[0] not in json.dumps(fake_openai.requests[-1])
+    _, summary = fake_openai.requests
+    assert MARKER.split()[0] not in json.dumps(summary)
     assert MARKER not in caplog.text
+    if not returned_error:
+        assert "MCP chat tool dispatch failed (RuntimeError)" in caplog.text
 
 
 @pytest.mark.parametrize(

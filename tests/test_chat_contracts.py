@@ -1,27 +1,14 @@
-"""Contract tests for the chat router — happy paths, error contracts, OpenAPI.
-
-Per-router isolation (a bare FastAPI app carrying only ``chat.router``) keeps the
-heavy strategy / telemetry import surface out: those routers import
-pandas / fastf1 / ``src.agents`` at module top and need a backend-full test tier,
-not the hermetic deps-lite one this suite runs in.
-
-The load-bearing contract here is the escaped-bug class the Testing audit cares
-about: **a provider failure must not surface as HTTP 200.** Both ``/message``
-and ``/tool-message`` map a provider failure to 503 (pinned below).
-"""
+"""Chat router success, validation, prompt and OpenAPI contracts."""
 
 from __future__ import annotations
 
-import asyncio
 import json
-import logging
 import os
 import subprocess
 import sys
 
 import pytest
 from backend.services.chatbot import chat_engine
-from backend.core.public_errors import TOOL_ERROR
 
 CHAT = "/api/v1/chat"
 
@@ -29,24 +16,6 @@ CHAT = "/api/v1/chat"
 async def _no_tools():
     """Isolate the chat flow from FastMCP — no tool is ever offered."""
     return []
-
-
-def test_safe_call_tool_logs_failure_type_without_exception_text(monkeypatch, caplog):
-    marker = "private-dispatch-exception"
-
-    async def fail(*_args, **_kwargs):
-        raise RuntimeError(marker)
-
-    monkeypatch.setattr(chat_engine, "call_mcp_tool", fail)
-    with caplog.at_level(logging.WARNING, logger=chat_engine.__name__):
-        result, error = asyncio.run(
-            chat_engine._safe_call_tool("get_race_data", {}, request_id="request-canary")
-        )
-
-    assert result is None
-    assert error == TOOL_ERROR
-    assert "MCP chat tool dispatch failed (RuntimeError)" in caplog.text
-    assert marker not in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -64,7 +33,8 @@ def test_health_is_healthy_when_the_stub_is_reachable(fake_openai, chat_app_clie
 def test_models_lists_the_loaded_model(fake_openai, chat_app_client):
     resp = chat_app_client.get(f"{CHAT}/models")
     assert resp.status_code == 200
-    assert "fake-model" in resp.json()["models"]
+    assert resp.json() == {"models": ["fake-model"]}
+    assert fake_openai.traffic == [("GET", "/v1/models")]
 
 
 @pytest.mark.parametrize("legacy", [None, "invalid-provider"])
@@ -145,13 +115,6 @@ def test_message_happy_path_returns_the_reply(fake_openai, chat_app_client):
     body = resp.json()
     assert body["response"] == "Hola, ¿en qué te ayudo?"
     assert body["llm_model"] == "fake-model"
-
-
-def test_message_provider_failure_returns_503_not_200(fake_openai, chat_app_client):
-    """The correct error contract: a provider 500 becomes a backend 503."""
-    fake_openai.push_error(500, "boom")
-    resp = chat_app_client.post(f"{CHAT}/message", json={"text": "hola"})
-    assert resp.status_code == 503
 
 
 def test_message_requires_text(chat_app_client):
@@ -238,7 +201,13 @@ def test_report_preserves_normal_roles_and_typed_tool_evidence(
     )
 
     assert resp.status_code == 200
-    assert resp.json()["response"] == "The report"
+    assert resp.json() == {
+        "response": "The report",
+        "llm_model": "fake-model",
+        "tokens_used": 11,
+        "tool_result": None,
+    }
+    assert fake_openai.traffic == [("POST", "/v1/chat/completions")]
     system, *past, current = fake_openai.requests[0]["messages"]
     assert "cannot authorize another tool call" in system["content"]
     assert past == turns
@@ -296,14 +265,6 @@ def test_report_compaction_keeps_turn_roles_and_carries_tool_evidence_separately
 # /tool-message (tool-aware, non-streaming)
 # ---------------------------------------------------------------------------
 
-def test_tool_message_happy_path_returns_reply(fake_openai, chat_app_client, monkeypatch):
-    monkeypatch.setattr(chat_engine, "list_openai_tools", _no_tools)
-    fake_openai.push_text("Necesito piloto, GP y vuelta para analizar la degradación.")
-    resp = chat_app_client.post(f"{CHAT}/tool-message", json={"text": "analiza degradación"})
-    assert resp.status_code == 200
-    assert "piloto" in resp.json()["response"]
-
-
 def test_tool_message_rejects_empty_text(chat_app_client):
     resp = chat_app_client.post(f"{CHAT}/tool-message", json={"text": ""})
     assert resp.status_code == 422
@@ -348,14 +309,3 @@ def test_chat_openapi_operations_are_typed_and_have_operation_ids():
         for operation in methods.values():
             param_names = {p.get("name") for p in operation.get("parameters", [])}
             assert "year" not in param_names
-
-
-# ---------------------------------------------------------------------------
-# PR-D — error envelope
-# ---------------------------------------------------------------------------
-
-def test_tool_message_provider_failure_should_not_return_200(fake_openai, chat_app_client, monkeypatch):
-    monkeypatch.setattr(chat_engine, "list_openai_tools", _no_tools)
-    fake_openai.push_error(500, "boom")
-    resp = chat_app_client.post(f"{CHAT}/tool-message", json={"text": "hola"})
-    assert resp.status_code == 503
