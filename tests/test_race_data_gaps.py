@@ -187,6 +187,47 @@ def test_the_cached_race_frame_is_not_mutated_between_requests(monkeypatch):
     pd.testing.assert_frame_equal(race_cache[(YEAR, gp)], before)
 
 
+def test_race_data_preserves_wire_json_and_direct_dict(monkeypatch):
+    """Keep Starlette UTF-8 escaping and pandas' precision and missing values."""
+    gp = "Lusail"
+    team = 'Écurie 🏎 / "quoted" \\ line\n\t\u0000'
+    frame = pd.DataFrame(
+        [
+            {
+                "Driver": "VER",
+                "GP_Name": gp,
+                "TyreLife": 2,
+                "SpeedI1": float("nan"),
+                "SpeedI2": float("inf"),
+                "SpeedFL": float("-inf"),
+                "SpeedST": 301.123456789123,
+                "Team": team,
+            }
+        ]
+    )
+    monkeypatch.setattr(laps_cache, "_cache", {YEAR: frame})
+    monkeypatch.setattr(telemetry, "_RACE_GAPS_CACHE", {})
+    monkeypatch.setattr(telemetry, "_RACE_SOURCES", {})
+    app = FastAPI()
+    app.include_router(telemetry.router)
+
+    with TestClient(app) as client:
+        response = client.get("/telemetry/race-data", params={"year": YEAR, "gp": gp})
+
+    expected = (
+        r'{"race_data":[{"Driver":"VER","SpeedI1":null,"SpeedI2":null,"SpeedFL":null,'
+        r'"SpeedST":301.1234567891,"TyreLife":2,"Team":"Écurie 🏎 / \"quoted\" \\ line\n\t\u0000",'
+        r'"GP_Name":"Lusail","TyreAge":2}],"count":1}'
+    ).encode("utf-8")
+    assert response.status_code == 200
+    assert response.content == expected
+    assert response.headers["content-type"] == "application/json"
+    assert response.headers["content-length"] == str(len(expected))
+    payload = get_race_data(year=YEAR, gp=gp, driver=None)
+    assert isinstance(payload, dict)
+    assert payload == response.json()
+
+
 # ---------------------------------------------------------------------------
 # An overcut needs to know who is in the pit lane
 # ---------------------------------------------------------------------------

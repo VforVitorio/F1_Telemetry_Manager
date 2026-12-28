@@ -1,5 +1,6 @@
 import logging
 from concurrent.futures import Future
+from functools import wraps
 from typing import Optional
 from weakref import ReferenceType, ref
 
@@ -16,6 +17,7 @@ from backend.services.telemetry.telemetry_service import (
 )
 from backend.utils import laps_cache
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+from fastapi.responses import JSONResponse
 
 from src.f1_strat_manager.gp_slugs import resolve_gp_key
 
@@ -320,20 +322,6 @@ _RACE_DATA_COLS = [
 ]
 
 
-@router.get(
-    "/race-data",
-    operation_id="get_race_data",
-    summary="Full race overview — positions and lap times for a Grand Prix",
-    description=(
-        "Use this tool when the user wants a HIGH-LEVEL view of a race "
-        "(position evolution lap-by-lap, multi-driver pace overview, "
-        "stint-by-stint chart) rather than a single driver's telemetry "
-        "or a head-to-head comparison.  Reads the pre-built featured "
-        "parquet so it's fast and covers the whole field by default; "
-        "pass driver codes to restrict.  Frontend renders position + "
-        "lap-time subplots."
-    ),
-)
 def get_race_data(
     year: int = Query(2025, description="Season year (2023, 2024 or 2025)."),
     gp: str = Query(..., description="Grand Prix name (city/circuit form preferred, country names also accepted)."),
@@ -391,3 +379,23 @@ def get_race_data(
         "race_data": records,
         "count": len(subset),
     }
+
+
+@router.get(
+    "/race-data",
+    operation_id="get_race_data",
+    summary="Full race overview — positions and lap times for a Grand Prix",
+    description=(
+        "Use this tool when the user wants a HIGH-LEVEL view of a race "
+        "(position evolution lap-by-lap, multi-driver pace overview, "
+        "stint-by-stint chart) rather than a single driver's telemetry "
+        "or a head-to-head comparison.  Reads the pre-built featured "
+        "parquet so it's fast and covers the whole field by default; "
+        "pass driver codes to restrict.  Frontend renders position + "
+        "lap-time subplots."
+    ),
+)
+@wraps(get_race_data)
+def _race_data_response(year: int, gp: str, driver: Optional[str]) -> JSONResponse:
+    """Render the sanitized payload in the route worker thread."""
+    return JSONResponse(get_race_data(year, gp, driver))
