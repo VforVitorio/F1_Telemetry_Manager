@@ -3,12 +3,7 @@
 // renderer over this list.
 
 import { beforeEach, describe, expect, it } from 'vitest'
-import {
-  MAX_RECENT_SESSIONS,
-  sessionId,
-  useSessionsStore,
-  type RecordableSelection,
-} from './sessionsStore'
+import { sessionId, useSessionsStore, type RecordableSelection } from './sessionsStore'
 
 function sel(overrides: Partial<RecordableSelection> = {}): RecordableSelection {
   return {
@@ -25,37 +20,38 @@ beforeEach(() => {
 })
 
 describe('recordSession', () => {
-  it('adds the newest session to the front', () => {
-    useSessionsStore.getState().recordSession(sel({ gp: 'Monaco Grand Prix' }), 'dashboard')
-    useSessionsStore.getState().recordSession(sel(), 'comparison')
+  it('puts new and reopened sessions first and deduplicates reordered drivers', () => {
+    const { recordSession } = useSessionsStore.getState()
+    recordSession(sel(), 'dashboard')
+    recordSession(sel({ gp: 'Monaco Grand Prix' }), 'comparison')
+    expect(useSessionsStore.getState().sessions).toMatchObject([
+      { gp: 'Monaco Grand Prix', surface: 'comparison' },
+      { gp: 'British Grand Prix', surface: 'dashboard' },
+    ])
 
-    const sessions = useSessionsStore.getState().sessions
-    expect(sessions).toHaveLength(2)
-    expect(sessions[0].gp).toBe('British Grand Prix')
-    expect(sessions[0].surface).toBe('comparison')
-  })
-
-  it('dedupes by year+gp+drivers: a re-open refreshes and moves to front', () => {
-    useSessionsStore.getState().recordSession(sel(), 'dashboard')
-    useSessionsStore.getState().recordSession(sel({ gp: 'Monaco Grand Prix' }), 'dashboard')
-    // Same identity as the first record, drivers in a different order.
-    useSessionsStore.getState().recordSession(sel({ drivers: ['VER', 'NOR'] }), 'strategy')
-
-    const sessions = useSessionsStore.getState().sessions
-    expect(sessions).toHaveLength(2)
-    expect(sessions[0].id).toBe(sessionId(sel()))
-    expect(sessions[0].surface).toBe('strategy')
+    recordSession(sel({ drivers: ['VER', 'NOR'] }), 'strategy')
+    expect(useSessionsStore.getState().sessions).toMatchObject([
+      { id: sessionId(sel()), gp: 'British Grand Prix', surface: 'strategy' },
+      { gp: 'Monaco Grand Prix', surface: 'comparison' },
+    ])
   })
 
   it('caps the list, evicting the oldest', () => {
-    for (let i = 0; i < MAX_RECENT_SESSIONS + 2; i++) {
+    for (let i = 0; i < 10; i++) {
       useSessionsStore.getState().recordSession(sel({ gp: `GP ${i}` }), 'dashboard')
     }
 
     const sessions = useSessionsStore.getState().sessions
-    expect(sessions).toHaveLength(MAX_RECENT_SESSIONS)
-    expect(sessions[0].gp).toBe(`GP ${MAX_RECENT_SESSIONS + 1}`)
-    expect(sessions.some((s) => s.gp === 'GP 0')).toBe(false)
+    expect(sessions.map(({ gp }) => gp)).toEqual([
+      'GP 9',
+      'GP 8',
+      'GP 7',
+      'GP 6',
+      'GP 5',
+      'GP 4',
+      'GP 3',
+      'GP 2',
+    ])
   })
 })
 

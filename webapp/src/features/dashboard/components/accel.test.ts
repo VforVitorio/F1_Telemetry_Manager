@@ -55,11 +55,12 @@ describe('longitudinalAccelG', () => {
 
     const g = longitudinalAccelG(telemetry(speed, time))
 
+    // At the middle sample, the smoothed trace averages raw accelerations
+    // from [100 → 112], the carried [100 → 112] and [112 → 120], all over 0.2 s.
+    const expectedMiddle = (12 + 12 + 8) / 3 / 3.6 / 0.2 / 9.81
     expect(g).toHaveLength(5)
-    for (const value of g) {
-      expect(Number.isFinite(value)).toBe(true)
-      expect(Number.isNaN(value)).toBe(false)
-    }
+    expect(g.every(Number.isFinite)).toBe(true)
+    expect(g[2]).toBeCloseTo(expectedMiddle, 5)
   })
 
   it('returns an empty array for empty telemetry', () => {

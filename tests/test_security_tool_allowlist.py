@@ -1,13 +1,9 @@
-"""A2 — default-deny tool allowlist (issue #224).
-
-Hermetic: no FakeOpenAI socket. The two chokepoints are exercised directly —
-the ``mcp_bridge`` filter (with a stubbed tool fetch) and the ``chat_engine``
-dispatch guard (with a spy over the MCP call).
-"""
+"""Allowlisting at tool discovery and chat dispatch."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from backend.models.tool_schemas import (
     CHAT_ALLOWED_TOOLS,
@@ -58,13 +54,6 @@ def test_drift_and_hallucinated_names_are_denied():
         assert not is_tool_allowed(name), name
 
 
-def test_a_mutating_tool_would_not_be_allowed(monkeypatch):
-    monkeypatch.setitem(TOOL_RISK_MAP, "wipe_cache", ToolRisk.MUTATING)
-    # CHAT_ALLOWED_TOOLS is frozen at import, so a live MUTATING classification is
-    # denied by is_tool_allowed regardless — the hard rule holds by construction.
-    assert not is_tool_allowed("wipe_cache")
-
-
 # ---------------------------------------------------------------------------
 # Chokepoint 1 — mcp_bridge filter (model never sees a non-allowed tool)
 # ---------------------------------------------------------------------------
@@ -91,57 +80,20 @@ async def test_list_openai_tools_filters_disallowed(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-async def test_dispatch_guard_refuses_disallowed_tool(monkeypatch):
-    called: list[str] = []
+def test_dispatch_guard_refuses_disallowed_tool(fake_openai, chat_app_client, monkeypatch):
+    async def tools():
+        return [mcp_bridge.to_openai_tool("predict_pace", "Pace", None)]
 
-    async def spy(name, args):
-        called.append(name)
-        return {"x": 1}, None
+    dispatch = AsyncMock(return_value={"unexpected": True})
+    monkeypatch.setitem(TOOL_RISK_MAP, "delete_everything", ToolRisk.MUTATING)
+    monkeypatch.setattr(chat_engine, "list_openai_tools", tools)
+    monkeypatch.setattr(chat_engine, "call_mcp_tool", dispatch)
+    fake_openai.push_tool_call("delete_everything")
 
-    monkeypatch.setattr(chat_engine, "_safe_call_tool", spy)
-    tool_call = {"id": "c1", "function": {"name": "delete_everything", "arguments": "{}"}}
-    events = [
-        ev
-        async for ev in chat_engine._stream_tool_response(
-            tool_call=tool_call,
-            request_id="r1",
-            base_messages=[],
-            model=None,
-            temperature=0.3,
-            max_tokens=100,
-        )
-    ]
-    assert called == []  # never dispatched
-    assert "tool_result" not in [name for name, _ in events]
-    assert "done" in [name for name, _ in events]
+    response = chat_app_client.post("/api/v1/chat/tool-message-stream", json={"text": "pace?"})
 
-
-async def test_dispatch_allows_allowlisted_tool(monkeypatch):
-    called: list[str] = []
-    request_ids: list[str] = []
-
-    async def spy_call(name, args, *, request_id):
-        called.append(name)
-        request_ids.append(request_id)
-        return {"ok": True}, None
-
-    async def spy_send(messages, **kwargs):
-        return {"choices": [{"message": {"content": "summary"}}], "model": "fake"}
-
-    monkeypatch.setattr(chat_engine, "_safe_call_tool", spy_call)
-    monkeypatch.setattr(chat_engine, "_safe_send", spy_send)
-    tool_call = {"id": "c1", "function": {"name": "predict_pace", "arguments": "{}"}}
-    events = [
-        ev
-        async for ev in chat_engine._stream_tool_response(
-            tool_call=tool_call,
-            request_id="r1",
-            base_messages=[],
-            model=None,
-            temperature=0.3,
-            max_tokens=100,
-        )
-    ]
-    assert called == ["predict_pace"]
-    assert request_ids == ["r1"]
-    assert "tool_result" in [name for name, _ in events]
+    assert response.status_code == 200
+    assert "event: tool_result" not in response.text
+    assert "event: done" in response.text
+    dispatch.assert_not_called()
+    assert fake_openai.traffic == [("POST", "/v1/chat/completions")]

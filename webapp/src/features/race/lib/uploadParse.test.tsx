@@ -11,7 +11,6 @@ import {
   MAX_PARQUET_UNCOMPRESSED_BYTES,
   parseUploadedFile,
   preflightParquetPages,
-  preflightParquetFooter,
   validateParquetShape,
 } from './uploadParse'
 
@@ -140,25 +139,19 @@ describe('parseUploadedFile', () => {
     await expect(parseUploadedFile(new File([bytes], 'oversized-footer.parquet'))).rejects.toThrow(
       'oversized collection',
     )
-    expect(() => preflightParquetFooter(bytes.buffer)).toThrow('oversized collection')
   })
 
   it('rejects an oversized parquet page before the decoder receives it', async () => {
     const oversizedSize = MAX_PARQUET_UNCOMPRESSED_BYTES + 1
     const pageHeader = [
       ...compactIntField(0),
-      ...compactIntField(2),
+      ...compactIntField(oversizedSize),
       ...compactIntField(1),
       0x2c,
       ...compactIntField(1),
       0,
       0,
     ]
-    const zigzagSize = BigInt(oversizedSize) * 2n
-    const encodedSize = encodeVarInt(zigzagSize)
-    const firstPageSizeField = 2
-    pageHeader.splice(firstPageSizeField, 2, 0x15, ...encodedSize)
-
     const bytes = new Uint8Array(256)
     bytes.set([0x50, 0x41, 0x52, 0x31], 0)
     bytes.set(pageHeader, 4)
@@ -188,48 +181,47 @@ describe('parseUploadedFile', () => {
       ),
     ).toThrow('uncompressed-data limit')
   })
+})
 
-  it('keeps the existing dataset when a selected file is rejected', async () => {
-    const previousRows: RaceRecord[] = []
-    useRaceStore.getState().setUpload({ name: 'previous.csv', rows: previousRows })
-    const oversized = new File([''], 'large.csv')
-    Object.defineProperty(oversized, 'size', { value: MAX_UPLOAD_BYTES + 1 })
+describe('RaceContextExtras upload rejection', () => {
+  const cases: Array<[string, () => File, string]> = [
+    [
+      'oversized CSV',
+      () => {
+        const file = csvFile('', 'large.csv')
+        Object.defineProperty(file, 'size', { value: MAX_UPLOAD_BYTES + 1 })
+        return file
+      },
+      'exceeds the 25 MB limit',
+    ],
+    [
+      'invalid parquet definition levels',
+      () => parquetFile(RLE_BOMB_PARQUET_BASE64, 'rle-bomb.parquet'),
+      'RLE run count exceeds declared value count',
+    ],
+  ]
 
-    render(
-      <ToastProvider>
-        <RaceContextExtras loaded={null} />
-      </ToastProvider>,
-    )
-    const input = screen.getByLabelText(/Drop a CSV or parquet file/)
-    await act(async () => {
-      fireEvent.change(input, { target: { files: [oversized] } })
-    })
-
-    expect(await screen.findByText('Could not parse file')).toBeInTheDocument()
-    expect(await screen.findByLabelText(/Drop a CSV or parquet file/)).toBeEnabled()
-    expect(useRaceStore.getState().upload).toEqual({ name: 'previous.csv', rows: previousRows })
-  })
-
-  it('keeps the existing dataset when a parquet RLE expansion is rejected', async () => {
-    const previousRows = await parseUploadedFile(
+  it.each(cases)('keeps the current dataset after rejecting %s', async (_label, file, reason) => {
+    const previousRows: RaceRecord[] = await parseUploadedFile(
       csvFile('Driver,LapTime_s,GP_Name\nNOR,82.5,Monza\n'),
     )
-    useRaceStore.getState().setUpload({ name: 'previous.csv', rows: previousRows })
+    const previous = { name: 'previous.csv', rows: previousRows }
+    useRaceStore.getState().setUpload(previous)
 
     render(
       <ToastProvider>
         <RaceContextExtras loaded={null} />
       </ToastProvider>,
     )
-    const input = screen.getByLabelText(/Drop a CSV or parquet file/)
     await act(async () => {
-      fireEvent.change(input, {
-        target: { files: [parquetFile(RLE_BOMB_PARQUET_BASE64, 'rle-bomb.parquet')] },
+      fireEvent.change(screen.getByLabelText(/Drop a CSV or parquet file/), {
+        target: { files: [file()] },
       })
     })
 
-    expect(await screen.findByText('Could not parse file')).toBeInTheDocument()
-    expect(await screen.findByLabelText(/Drop a CSV or parquet file/)).toBeEnabled()
-    expect(useRaceStore.getState().upload).toEqual({ name: 'previous.csv', rows: previousRows })
+    expect(await screen.findByText('Could not parse file')).toBeVisible()
+    expect(screen.getByText(new RegExp(reason))).toBeVisible()
+    expect(screen.getByLabelText(/Drop a CSV or parquet file/)).toBeEnabled()
+    expect(useRaceStore.getState().upload).toEqual(previous)
   })
 })

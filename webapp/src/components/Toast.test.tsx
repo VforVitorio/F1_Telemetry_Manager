@@ -1,9 +1,6 @@
-import { describe, it, expect } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { act, render, screen, fireEvent } from '@testing-library/react'
 import { ToastProvider, useToast } from './Toast'
-
-// The only non-trivial logic in this file lives in `useToast`'s reducer
-// (add / dismiss / cleanup) — everything else is declarative Radix wiring.
 
 function TriggerToast() {
   const { toast } = useToast()
@@ -17,7 +14,10 @@ function TriggerToast() {
 }
 
 describe('useToast', () => {
-  it('shows a toast after calling toast()', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('shows the title and description and dismisses the notification through its close button', async () => {
+    vi.useFakeTimers()
     render(
       <ToastProvider>
         <TriggerToast />
@@ -26,17 +26,14 @@ describe('useToast', () => {
     fireEvent.click(screen.getByText('Fire'))
     expect(screen.getByText('Saved')).toBeInTheDocument()
     expect(screen.getByText('Changes stored')).toBeInTheDocument()
-  })
 
-  it('removes the toast once dismissed via the close button', async () => {
-    render(
-      <ToastProvider>
-        <TriggerToast />
-      </ToastProvider>,
-    )
-    fireEvent.click(screen.getByText('Fire'))
     fireEvent.click(screen.getByLabelText('Dismiss notification'))
-    await waitFor(() => expect(screen.queryByText('Saved')).not.toBeInTheDocument())
+    // Let exit cleanup finish without reaching the four-second auto-dismiss.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    expect(screen.queryByText('Saved')).not.toBeInTheDocument()
+    expect(screen.queryByText('Changes stored')).not.toBeInTheDocument()
   })
 
   it('throws when used outside a ToastProvider', () => {

@@ -89,7 +89,7 @@ describe('formatLapTime', () => {
   })
 
   it('formats an exact-minute boundary with zero milliseconds', () => {
-    expect(formatLapTime(100)).toBe('1:40.000')
+    expect(formatLapTime(120)).toBe('2:00.000')
   })
 
   it('zero-pads seconds under 10 within the first minute', () => {
@@ -106,19 +106,19 @@ describe('ResultBanner', () => {
     vi.unstubAllGlobals()
   })
 
-  it('shows the verdict hero, both lap times, and the per-driver microsector tally', () => {
-    render(<ResultBanner model={buildFakeModel()} />)
+  it('shows the verdict, lap times and tally and adds the phase pill when metadata arrives', () => {
+    const { rerender } = render(<ResultBanner model={buildFakeModel()} />)
     expect(screen.getByText('first by')).toBeInTheDocument()
-    expect(screen.getByText('+1.482s')).toBeInTheDocument()
-    // The winner's code appears twice: once in the hero, once in the lap-time pair.
-    expect(screen.getAllByText('VER')).toHaveLength(2)
+    const gap = screen.getByText('+1.482s')
+    expect(gap.parentElement).toHaveTextContent('VER+1.482s')
     expect(screen.getByText('lap time')).toBeInTheDocument()
+    expect(screen.getByText('1:10.342').parentElement).toHaveTextContent('VER1:10.342')
+    expect(screen.getByText('1:11.824').parentElement).toHaveTextContent('LEC1:11.824')
     expect(screen.getByText('VER 9')).toBeInTheDocument()
     expect(screen.getByText('LEC 16')).toBeInTheDocument()
-  })
+    expect(screen.queryByText(/fastest laps from/)).not.toBeInTheDocument()
 
-  it('shows the qualifying-phase pill only when metadata carries it', () => {
-    render(
+    rerender(
       <ResultBanner
         model={buildFakeModel({
           metadata: { rotation: 0, aspect_ratio: 1.8, qualifying_phase: 'Q3', warning: null },

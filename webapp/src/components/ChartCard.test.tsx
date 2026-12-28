@@ -3,44 +3,30 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import { ChartCard } from './ChartCard'
 
 describe('ChartCard', () => {
-  it('opens a full-viewport dialog on maximize and closes it on restore', () => {
+  it('keeps the chart visible inline, in the dialog and after either way of restoring it', () => {
     render(
       <ChartCard title="Lap Times">
         <div>chart body</div>
       </ChartCard>,
     )
 
+    expect(screen.getByText('chart body')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /collapse chart/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /maximize chart/i }))
-    expect(screen.getByRole('dialog', { name: /lap times/i })).toBeInTheDocument()
+    const dialog = screen.getByRole('dialog', { name: /lap times/i })
+    expect(dialog).toContainElement(screen.getByText('chart body'))
 
     fireEvent.click(screen.getByRole('button', { name: /restore chart/i }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-  })
-
-  it('closes the maximized dialog on Escape', () => {
-    render(
-      <ChartCard title="Lap Times">
-        <div>chart body</div>
-      </ChartCard>,
-    )
+    expect(screen.getByText('chart body')).toBeVisible()
 
     fireEvent.click(screen.getByRole('button', { name: /maximize chart/i }))
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: /lap times/i })).toBeVisible()
 
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-  })
-
-  it('keeps the body visible (no collapse affordance) — maximize is the only control', () => {
-    render(
-      <ChartCard title="Lap Times">
-        <div>chart body</div>
-      </ChartCard>,
-    )
-
-    expect(screen.getByText('chart body')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /collapse chart/i })).not.toBeInTheDocument()
+    expect(screen.getByText('chart body')).toBeVisible()
   })
 })
