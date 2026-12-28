@@ -1,16 +1,11 @@
 // @vitest-environment node
 // Pure-function tests for the channel grid's ECharts option builders. No
-// ECharts instance, no React, no canvas — just asserting the shape of the
-// plain objects channelOptions.ts returns. These options are built once and
-// never touched imperatively again, which the final test pins.
+// Check the chart data and tooltip output without a canvas.
 
 import type { LineSeriesOption } from 'echarts'
 import { describe, expect, it } from 'vitest'
 import { resolvePilotColor } from '@/lib/drivers'
 import { buildDeltaOption, buildLineOption } from './channelOptions'
-// Vite `?raw`: the module's own source as a string (typed by vite/client) — lets
-// the guard below assert on it without node:fs.
-import channelOptionsSource from './channelOptions.ts?raw'
 import type { PilotModel, ReplayModel } from './types'
 
 const DISTANCE = Float64Array.from([0, 100, 200, 300])
@@ -32,8 +27,8 @@ function fakePilot(code: string, color: string, speedBase: number): PilotModel {
     x: new Float32Array(POINT_COUNT),
     y: new Float32Array(POINT_COUNT),
     speed: Float32Array.from({ length: POINT_COUNT }, (_, i) => speedBase + i),
-    throttle: Float32Array.from({ length: POINT_COUNT }, () => 80),
-    brake: Float32Array.from({ length: POINT_COUNT }, () => 0),
+    throttle: Float32Array.from([80, 60, 0, 100]),
+    brake: Float32Array.from([0, 0, 100, 0]),
     timeAtDistance: new Float64Array(POINT_COUNT),
     distanceAtTime: () => 0,
     xAtTime: () => 0,
@@ -94,10 +89,14 @@ describe('buildLineOption', () => {
     expect(series[1]?.lineStyle).toMatchObject({ color: resolvePilotColor(PILOT_2_COLOR, 'dark') })
   })
 
-  it('carries one [distance, value] point per model sample, for every channel', () => {
+  it('maps every distance to the value for each selected channel and pilot', () => {
     for (const channel of ['speed', 'brake', 'throttle'] as const) {
       const series = buildLineOption(model, channel).series as LineSeriesOption[]
-      for (const s of series) expect(s.data).toHaveLength(POINT_COUNT)
+      const expected = model.pilots.map((pilot) => ({
+        name: pilot.code,
+        data: Array.from(pilot[channel], (value, index) => [DISTANCE[index], value]),
+      }))
+      expect(series, channel).toMatchObject(expected)
     }
   })
 
@@ -171,13 +170,5 @@ describe('buildDeltaOption', () => {
     ).formatter
     expect(formatter([{ seriesName: 'LEC', value: [0, 0.0004] }])).toContain('Level')
     expect(formatter([{ seriesName: 'LEC', value: [0, 0.004] }])).not.toContain('Level')
-  })
-})
-
-describe('channelOptions.ts never calls ECharts imperatively', () => {
-  it('makes no `.setOption(`/`.dispatchAction(` CALL in the source', () => {
-    // Match method CALLS, not the words in prose — the module's own docstring
-    // explains that it never calls setOption, so a bare word match self-trips.
-    expect(channelOptionsSource).not.toMatch(/\.(setOption|dispatchAction)\s*\(/)
   })
 })

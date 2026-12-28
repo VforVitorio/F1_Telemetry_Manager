@@ -86,13 +86,14 @@ describe('aheadWindow / behindWindow (boundaries)', () => {
 describe('calculateGapConsistency', () => {
   it('run-lengths consecutive same-window laps per driver, ordered by lap', () => {
     const rows = [
-      rec({ DriverNumber: 1, LapNumber: 1, GapToCarAhead: 1.5 }), // undercut
       rec({ DriverNumber: 1, LapNumber: 2, GapToCarAhead: 1.8 }), // undercut → 2
-      rec({ DriverNumber: 1, LapNumber: 3, GapToCarAhead: 3.0 }), // overcut → 1
       rec({ DriverNumber: 1, LapNumber: 4, GapToCarAhead: 1.0 }), // undercut → 1
+      rec({ DriverNumber: 44, LapNumber: 2, GapToCarAhead: 1.8 }), // separate driver → 1
+      rec({ DriverNumber: 1, LapNumber: 3, GapToCarAhead: 3.0 }), // overcut → 1
+      rec({ DriverNumber: 1, LapNumber: 1, GapToCarAhead: 1.5 }), // undercut → 1
     ]
     expect(calculateGapConsistency(rows).map((r) => r.consistent_gap_ahead_laps)).toEqual([
-      1, 2, 1, 1,
+      2, 1, 1, 1, 1,
     ])
   })
 

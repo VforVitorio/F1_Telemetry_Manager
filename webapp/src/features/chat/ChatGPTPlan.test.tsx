@@ -5,12 +5,14 @@ import { ChatGPTPlan } from './ChatGPTPlan'
 
 afterEach(() => vi.unstubAllGlobals())
 
+const grantedId = 'b'.repeat(64)
+
 function openReview(preview: boolean) {
   const accounts = preview
     ? []
     : [
         { id: 'a'.repeat(64), authorized: false },
-        { id: 'b'.repeat(64), authorized: true },
+        { id: grantedId, authorized: true },
       ]
   const transport = vi.fn().mockResolvedValueOnce(Response.json({ preview, accounts }))
   vi.stubGlobal('fetch', transport)
@@ -38,44 +40,58 @@ it('keeps preview offline through dismissal', async () => {
   expect(transport.mock.calls.map(([url]) => url)).toEqual(['/local/chatgpt/status'])
 })
 
-it.each([403, 409, 424, 200])(
-  'isolates a simulated grant outcome %i from inference',
-  async (code) => {
-    const transport = openReview(false)
-    const select = await screen.findByRole('combobox')
-    expect(screen.getByText('Not granted')).toBeVisible()
-    fireEvent.change(select, { target: { value: 'b'.repeat(64) } })
-    expect(screen.getByText('Granted locally')).toBeVisible()
-    const id = 'b'.repeat(64)
-    transport.mockResolvedValueOnce(
-      Response.json(
-        { preview: false, accounts: [{ id, authorized: true }], selected: id },
-        { status: code },
-      ),
-    )
-    fireEvent.click(screen.getByText('Continue with ChatGPT'))
-    if (code === 200) {
-      await screen.findByText(/Account 1 · bbbbbbbb/)
-      expect(screen.getByText('Granted locally')).toBeVisible()
-    } else {
-      if (code === 424) {
-        expect(await screen.findByRole('alert')).toHaveTextContent(
-          'Disconnect F1 StratLab in ChatGPT Settings',
-        )
-      } else {
-        await screen.findByText(code === 403 ? /Permission declined/ : /Could not verify/)
-      }
-      expect(screen.getByText('Continue with ChatGPT')).toBeDisabled()
-    }
-    expect(transport.mock.calls.map(([url]) => url)).toEqual([
-      '/local/chatgpt/status',
-      '/local/chatgpt/consent',
-    ])
-    expect(transport.mock.calls[1][1]).toMatchObject({
-      method: 'POST',
-      body: JSON.stringify({ id }),
-      redirect: 'error',
-    })
-    expect(JSON.stringify(localStorage)).not.toContain(id)
-  },
-)
+async function submitConsent(response: Response) {
+  const transport = openReview(false)
+  const select = await screen.findByRole('combobox')
+  expect(screen.getByText('Not granted')).toBeVisible()
+  fireEvent.change(select, { target: { value: grantedId } })
+  expect(screen.getByText('Granted locally')).toBeVisible()
+  transport.mockResolvedValueOnce(response)
+  fireEvent.click(screen.getByRole('button', { name: 'Continue with ChatGPT' }))
+  return transport
+}
+
+function expectLocalOnlyConsent(transport: Awaited<ReturnType<typeof submitConsent>>) {
+  expect(transport.mock.calls.map(([url]) => url)).toEqual([
+    '/local/chatgpt/status',
+    '/local/chatgpt/consent',
+  ])
+  expect(transport.mock.calls[1][1]).toMatchObject({
+    method: 'POST',
+    body: JSON.stringify({ id: grantedId }),
+    redirect: 'error',
+  })
+  expect(JSON.stringify(localStorage)).not.toContain(grantedId)
+}
+
+it.each([
+  [403, /Permission declined/],
+  [409, /Could not verify/],
+])('rejects consent after HTTP %i with the corresponding guidance', async (status, message) => {
+  const transport = await submitConsent(new Response(null, { status }))
+  expect(await screen.findByText(message)).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Continue with ChatGPT' })).toBeDisabled()
+  expectLocalOnlyConsent(transport)
+})
+
+it('asks for a manual disconnect after HTTP 424', async () => {
+  const transport = await submitConsent(new Response(null, { status: 424 }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Disconnect F1 StratLab in ChatGPT Settings',
+  )
+  expect(screen.getByRole('button', { name: 'Continue with ChatGPT' })).toBeDisabled()
+  expectLocalOnlyConsent(transport)
+})
+
+it('shows the locally granted account without starting inference', async () => {
+  const transport = await submitConsent(
+    Response.json({
+      preview: false,
+      accounts: [{ id: grantedId, authorized: true }],
+      selected: grantedId,
+    }),
+  )
+  expect(await screen.findByText(/Account 1 · bbbbbbbb/)).toBeVisible()
+  expect(screen.getByText('Granted locally')).toBeVisible()
+  expectLocalOnlyConsent(transport)
+})

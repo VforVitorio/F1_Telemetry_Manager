@@ -12,6 +12,9 @@ Face Hub on first run and may be absent in a bare checkout.
 
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
 # The lite CI installs neither pandas nor fastmcp, yet the backend modules below
@@ -180,30 +183,40 @@ def test_get_lap_state_includes_track_temp_start_and_prev_lap_time():
 # ---------------------------------------------------------------------------
 
 
-def test_get_lap_state_tyre_life_and_speed_st_never_coerced_when_nan():
-    """Cross-check get_lap_state's output against the real source row.
+@pytest.fixture
+def gap_laps(monkeypatch):
+    """Provide one classified leader and two rivals, including equal elapsed times."""
+    frame = pd.DataFrame(
+        {
+            "GP_Name": "Lusail",
+            "Driver": ["NOR", "VER", "LEC"],
+            "LapNumber": 10,
+            "Position": [1, 2, 3],
+            "LapTime_s": [90.0, 91.5, 90.0],
+            "Time_s": [900.0, 901.5, 901.5],
+            "Stint": 1,
+            "Compound": "MEDIUM",
+            "TyreLife": [float("nan"), 0.0, 3.0],
+            "SpeedST": [float("nan"), 0.0, 301.25],
+        }
+    )
+    monkeypatch.setattr(laps_cache, "_cache", {2025: frame})
 
-    Whatever this dataset's TyreLife/SpeedST happens to be for the sampled
-    row, the assertion is meaningful either way: a NaN source value must come
-    back as None (the #465 fix); a real value must survive unchanged.
-    """
-    row, _gp_df = _first_row_with_prev_lap_time()
-    gp, driver, lap = str(row["GP_Name"]), str(row["Driver"]), int(row["LapNumber"])
 
-    state = get_lap_state(gp=gp, driver=driver, lap=lap, year=2025)
-    drv = state["driver"]
+@pytest.mark.parametrize(
+    ("driver", "gap", "tyre_life", "speed"),
+    [("NOR", None, None, None), ("VER", 1.5, 0, 0), ("LEC", 0.0, 3, 301.25)],
+    ids=["leader-missing", "measured-gap", "side-by-side"],
+)
+def test_lap_state_distinguishes_absence_from_a_measured_gap(
+    gap_laps, driver, gap, tyre_life, speed, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("F1_STRAT_DATA_ROOT", str(tmp_path))
+    state = get_lap_state("Lusail", driver, 10, 2025)["driver"]
 
-    src_tyre_life = row.get("TyreLife")
-    if pd.isna(src_tyre_life):
-        assert drv["tyre_life"] is None
-    else:
-        assert drv["tyre_life"] == int(src_tyre_life)
-
-    src_speed_st = row.get("SpeedST")
-    if pd.isna(src_speed_st):
-        assert drv["speed_st"] is None
-    else:
-        assert drv["speed_st"] == pytest.approx(float(src_speed_st))
+    assert state["gap_ahead_s"] == gap
+    assert state["tyre_life"] == tyre_life
+    assert state["speed_st"] == speed
 
 
 def test_build_lap_state_from_row_nan_tyre_life_stays_none():
@@ -336,66 +349,26 @@ def test_get_lap_state_carries_the_mandatory_stop_flags_for_us_and_every_rival(
 # ---------------------------------------------------------------------------
 
 
-def _first_lap_at_position(df, position: float):
-    """One (gp, driver, lap) at the given classified position, from the real frame."""
-    row = df[df["Position"] == position].iloc[0]
-    return str(row["GP_Name"]), str(row["Driver"]), int(row["LapNumber"])
+def test_the_bridge_derives_the_gap_instead_of_echoing_a_fallback(
+    gap_laps, monkeypatch, tmp_path
+):
+    """Exercise the actual MCP adapter up to the orchestrator boundary."""
+    from backend.mcp_tools import recommend_strategy
 
+    from src.agents import strategy_orchestrator
 
-def test_the_leaders_gap_ahead_is_absent_rather_than_zero():
-    """The producer emits an absence for a car with nobody in front.
+    # Import the real RaceState while model configuration still uses its normal root.
+    monkeypatch.setenv("F1_STRAT_DATA_ROOT", str(tmp_path))
+    observed = []
 
-    It used to emit 0.0, which is ALSO what it measures for two cars side by
-    side, and a falsy `or` downstream then rewrote that zero into a
-    fabricated 2.0 rival. 1,262 laps of the served 2025 season are this case.
-    """
-    df = get_laps_df(2025)
-    if df is None:
-        pytest.skip("featured parquet not present")
+    def recommend(*, race_state, laps_df, lap_state):
+        observed.append(race_state.gap_ahead_s)
+        return SimpleNamespace(action="STAY_OUT")
 
-    gp, driver, lap = _first_lap_at_position(df, 1.0)
-    state = get_lap_state(gp, driver, lap, 2025)
+    monkeypatch.setattr(strategy_orchestrator, "run_strategy_orchestrator_from_state", recommend)
+    monkeypatch.setenv("F1_LLM_PROVIDER", "lmstudio")
 
-    assert state["driver"]["gap_ahead_s"] is None, "the leader has no car ahead to measure"
+    result = recommend_strategy("Qatar", "NOR", 10)
 
-
-def test_a_car_with_someone_in_front_still_reports_a_measurement():
-    """The twin guard: making absence explicit must not stop measuring.
-
-    Without this, emitting None unconditionally would pass the test above and
-    destroy every real gap in the product.
-    """
-    df = get_laps_df(2025)
-    if df is None:
-        pytest.skip("featured parquet not present")
-
-    for _, row in df[df["Position"] == 2.0].head(20).iterrows():
-        state = get_lap_state(str(row["GP_Name"]), str(row["Driver"]), int(row["LapNumber"]), 2025)
-        gap = state["driver"]["gap_ahead_s"]
-        if gap is not None:
-            assert isinstance(gap, float) and gap >= 0.0
-            return
-    pytest.fail("no P2 lap in twenty had a classified car ahead; the producer stopped measuring")
-
-
-def test_the_bridge_derives_the_gap_instead_of_echoing_a_fallback():
-    """The seam the bug actually lived on, asserted on what the builder returns.
-
-    `mcp_tools.recommend_strategy` used to pass
-    `driver_state.get("gap_ahead_s") or GAP_UNKNOWN_FALLBACK_S`, and Python's
-    falsy 0.0 made that a 2.0 rival for the race leader on every lap they led.
-    It now passes nothing and lets the canonical builder derive it, so the
-    absence survives all the way to the RaceState the prompt is built from.
-    """
-    from src.agents.race_state_builder import build_race_state
-
-    df = get_laps_df(2025)
-    if df is None:
-        pytest.skip("featured parquet not present")
-
-    gp, driver, lap = _first_lap_at_position(df, 1.0)
-    lap_state = get_lap_state(gp, driver, lap, 2025)
-
-    race_state = build_race_state(lap_state, pace_delta_s=0.0)  # mcp_tools' exact call shape
-
-    assert race_state.gap_ahead_s is None, "the leader reaches the prompt without a fake rival"
+    assert json.loads(result) == {"action": "STAY_OUT"}
+    assert observed == [None]

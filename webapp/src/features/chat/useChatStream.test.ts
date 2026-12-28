@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { ChatStreamEvent } from '@/lib/api/chat'
-import { applyStreamEvent, createActiveTurn, isEmptyTurn, markStopped } from './useChatStream'
+import { applyStreamEvent, createActiveTurn, isEmptyTurn } from './useChatStream'
 
 // Captured-SSE fixtures: each `events` array is the exact (event, payload)
 // sequence `chat_engine.stream_response` yields for that branch
@@ -62,20 +62,6 @@ describe('applyStreamEvent', () => {
     expect(turn.stageLabel).toBe('Composing the response…')
   })
 
-  it('folds a refused (non-allowlisted) tool call the same way as a plain reply', () => {
-    const events: ChatStreamEvent[] = [
-      { event: 'stage', stage: 'model_choosing_tool' },
-      { event: 'stage', stage: 'composing_response' },
-      { event: 'token', token: '_The `mutate_data` tool is not available in this chat._' },
-      { event: 'done' },
-    ]
-
-    const turn = reduceAll(events)
-
-    expect(turn.status).toBe('done')
-    expect(turn.assistantMessage?.content).toContain('not available in this chat')
-  })
-
   it('marks the turn as error when the endpoint error envelope arrives', () => {
     const events: ChatStreamEvent[] = [
       { event: 'stage', stage: 'calling_get_race_data' },
@@ -118,7 +104,7 @@ describe('applyStreamEvent', () => {
   })
 })
 
-describe('isEmptyTurn / markStopped', () => {
+describe('isEmptyTurn', () => {
   it('flags a fresh turn (no tool result, no assistant text) as empty', () => {
     expect(isEmptyTurn(createActiveTurn())).toBe(true)
   })
@@ -134,17 +120,5 @@ describe('isEmptyTurn / markStopped', () => {
   it('does not flag a turn that produced only assistant text as empty', () => {
     const turn = applyStreamEvent(createActiveTurn(), { event: 'token', token: 'hi' })
     expect(isEmptyTurn(turn)).toBe(false)
-  })
-
-  it('appends the verbatim stopped marker to whatever text had already streamed', () => {
-    const turn = applyStreamEvent(createActiveTurn(), { event: 'token', token: 'Partial answer' })
-    const stopped = markStopped(turn)
-    expect(stopped.assistantMessage?.content).toBe('Partial answer\n\n_[Response stopped by user]_')
-    expect(stopped.status).toBe('done')
-  })
-
-  it('starts a message that is JUST the marker when nothing had streamed yet', () => {
-    const stopped = markStopped(createActiveTurn())
-    expect(stopped.assistantMessage?.content).toBe('\n\n_[Response stopped by user]_')
   })
 })

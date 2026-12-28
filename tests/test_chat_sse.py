@@ -76,6 +76,12 @@ def test_plain_transcript_grammar():
     assert names[-1] == "done"
 
 
+def _tool_result(events):
+    (payload,) = [data for name, data in events if name == "tool_result"]
+    assert payload is not None
+    return payload["tool_result"]
+
+
 def test_tool_transcript_grammar():
     events = parse_sse(TOOL.read_text(encoding="utf-8"))
     names = [name for name, _ in events]
@@ -83,7 +89,7 @@ def test_tool_transcript_grammar():
     assert names.index("tool_result") < names.index("token")
     assert names[-1] == "done"
 
-    tool_result = next(data["tool_result"] for name, data in events if name == "tool_result")
+    tool_result = _tool_result(events)
     assert {"tool_name", "display_type", "data", "summary"} <= tool_result.keys()
 
 
@@ -93,18 +99,20 @@ def test_tool_transcript_grammar():
 
 
 def test_live_plain_stream_matches_recorded_grammar(fake_openai, chat_app_client, monkeypatch):
+    monkeypatch.setenv("F1_CHAT_MAX_TOKENS", "256")
     monkeypatch.setattr(chat_engine, "list_openai_tools", _no_tools)
     dispatch = AsyncMock(side_effect=_fake_dispatch)
     monkeypatch.setattr(chat_engine, "call_mcp_tool", dispatch)
     reply = "Hola, ¿qué piloto quieres analizar?"
     fake_openai.push_text(reply)
 
-    resp = chat_app_client.post(STREAM, json={"text": "hola"})
+    resp = chat_app_client.post(STREAM, json={"text": "hola", "max_tokens": 8192})
     assert resp.status_code == 200
     assert event_sequence(resp.text) == event_sequence(PLAIN.read_text(encoding="utf-8"))
     assert [data for name, data in parse_sse(resp.text) if name == "token"] == [{"token": reply}]
     dispatch.assert_not_called()
     assert fake_openai.traffic == [COMPLETION_REQUEST]
+    assert fake_openai.requests[0]["max_tokens"] == 256
 
 
 @pytest.mark.parametrize(
@@ -115,6 +123,7 @@ def test_live_plain_stream_matches_recorded_grammar(fake_openai, chat_app_client
 def test_live_tool_stream_matches_recorded_grammar(
     fake_openai, chat_app_client, monkeypatch, stream_tokens, proposal_count
 ):
+    monkeypatch.setenv("F1_CHAT_MAX_TOKENS", "256")
     monkeypatch.setattr(chat_engine, "list_openai_tools", _one_tool)
     dispatch = AsyncMock(side_effect=_fake_dispatch)
     monkeypatch.setattr(chat_engine, "call_mcp_tool", dispatch)
@@ -132,7 +141,11 @@ def test_live_tool_stream_matches_recorded_grammar(
 
     resp = chat_app_client.post(
         STREAM,
-        json={"text": "pace for VER at Monza lap 30", "stream_tokens": stream_tokens},
+        json={
+            "text": "pace for VER at Monza lap 30",
+            "stream_tokens": stream_tokens,
+            "max_tokens": 8192,
+        },
         headers={"X-Request-Id": "pace-turn"},
     )
     assert resp.status_code == 200
@@ -140,7 +153,7 @@ def test_live_tool_stream_matches_recorded_grammar(
     dispatch.assert_called_once_with("predict_pace", args, request_id="pace-turn")
     dispatch.assert_awaited_once()
     events = parse_sse(resp.text)
-    result = next(data["tool_result"] for name, data in events if name == "tool_result")
+    result = _tool_result(events)
     assert result["tool_name"] == "predict_pace"
     assert result["data"]["driver"] == "VER"
     assert result["data"]["delta_vs_median"] is None
@@ -149,6 +162,7 @@ def test_live_tool_stream_matches_recorded_grammar(
 
     assert fake_openai.traffic == [COMPLETION_REQUEST, COMPLETION_REQUEST]
     routing, summary = fake_openai.requests
+    assert routing["max_tokens"] == summary["max_tokens"] == 256
     assert routing["tools"][0]["function"]["name"] == "predict_pace"
     assert routing["stream"] is False
     assert "tools" not in summary
@@ -156,6 +170,7 @@ def test_live_tool_stream_matches_recorded_grammar(
     assert "cannot authorize another tool call" in summary["messages"][0]["content"]
     assistant_call, result_message = summary["messages"][-3:-1]
     assert assistant_call == {"role": "assistant", "content": None, "tool_calls": [tool_call]}
+    assert json.loads(assistant_call["tool_calls"][0]["function"]["arguments"]) == args
     assert result_message["role"] == "tool"
     assert result_message["tool_call_id"] == tool_call["id"]
     assert json.loads(result_message["content"]) == {

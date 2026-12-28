@@ -53,35 +53,18 @@ def _gaps_for(payload: dict, driver: str) -> list:
 
 
 def test_a_driver_filtered_request_reports_the_same_gaps_as_the_full_field():
-    """The filter narrows which rows come back, never what the numbers mean."""
+    """The actual season parquet must yield populated, filter-independent race gaps."""
     gp = _gp_with_gaps()
     full = get_race_data(year=YEAR, gp=gp, driver=None)
-
     drivers = [row["Driver"] for row in full["race_data"]]
     assert drivers, f"no rows returned for {gp} {YEAR}"
-    driver = max(set(drivers), key=drivers.count)
+    driver = max(sorted(set(drivers)), key=drivers.count)
 
     filtered = get_race_data(year=YEAR, gp=gp, driver=driver)
-    assert _gaps_for(filtered, driver) == _gaps_for(full, driver)
+    gaps = _gaps_for(filtered, driver)
 
-
-def test_a_single_driver_request_still_has_real_gaps():
-    """The regression itself: not merely equal to the full field, but populated.
-
-    Asserting equality alone would pass on a version that returned null in both
-    cases, which is exactly what a future refactor of _compute_gaps could
-    reintroduce.
-    """
-    gp = _gp_with_gaps()
-    full = get_race_data(year=YEAR, gp=gp, driver=None)
-    drivers = [row["Driver"] for row in full["race_data"]]
-    driver = max(set(drivers), key=drivers.count)
-
-    gaps = _gaps_for(get_race_data(year=YEAR, gp=gp, driver=driver), driver)
-    assert any(gap is not None for gap in gaps), (
-        f"every gap for {driver} at {gp} is null: the gaps are being computed after "
-        f"the driver filter, on a frame with no other car in it"
-    )
+    assert gaps == _gaps_for(full, driver)
+    assert any(gap is not None for gap in gaps), f"no gaps for {driver} at {gp}"
 
 
 @pytest.mark.parametrize("raw_state", ["missing", "empty", "partial", "untimed", "corrupt"])
