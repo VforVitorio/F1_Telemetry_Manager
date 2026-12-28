@@ -132,6 +132,20 @@ def optimize_track_layout(x: List[float], y: List[float]) -> Tuple[List[float], 
 
 # ============ TELEMETRY SYNCHRONIZATION ============
 
+def _sample_brake(
+    common_distance: np.ndarray, distance: List[float], brake: List[float]
+) -> List[float]:
+    """Use the nearest distance, preferring the lower distance at ties and the first duplicate."""
+    distances, first_indices = np.unique(distance, return_index=True)
+    insertion = np.searchsorted(distances, common_distance)
+    left = np.maximum(insertion - 1, 0)
+    right = np.minimum(insertion, len(distances) - 1)
+    distance_to_left = np.abs(common_distance - distances[left])
+    distance_to_right = np.abs(distances[right] - common_distance)
+    nearest = np.where(distance_to_left <= distance_to_right, left, right)
+    return np.asarray(brake, dtype=float)[first_indices[nearest]].tolist()
+
+
 def synchronize_telemetry(
     telem1: Dict,
     telem2: Dict,
@@ -140,14 +154,14 @@ def synchronize_telemetry(
     """
     Synchronize telemetry from two drivers to have the same number of points.
 
-    Uses interpolation to align data points along distance, ensuring both
-    drivers have matching arrays for comparison and animation.
+    Aligns continuous channels by interpolation and selects recorded brake
+    states by distance, giving both drivers matching arrays for comparison and animation.
     Each driver maintains their own trajectory (x, y coordinates).
 
     Args:
         telem1: First driver's telemetry data (dict with 'distance', 'x', 'y', 'speed', etc.)
         telem2: Second driver's telemetry data
-        num_points: Number of interpolation points (default: 1000)
+        num_points: Number of interpolation points (default: 500)
 
     Returns:
         Tuple of (synchronized_telem1, synchronized_telem2)
@@ -156,14 +170,14 @@ def synchronize_telemetry(
     common_distance = np.linspace(0, max_distance, num_points)
 
     # Each driver keeps their own trajectory (x, y)
-    # Interpolate all telemetry data including coordinates
+    # Interpolate continuous telemetry, including coordinates.
     sync_telem1 = {
         'distance': common_distance.tolist(),
         'x': np.interp(common_distance, telem1['distance'], telem1['x']).tolist(),
         'y': np.interp(common_distance, telem1['distance'], telem1['y']).tolist(),
         'speed': np.interp(common_distance, telem1['distance'], telem1['speed']).tolist(),
         'throttle': np.interp(common_distance, telem1['distance'], telem1['throttle']).tolist(),
-        'brake': np.interp(common_distance, telem1['distance'], telem1['brake']).tolist(),
+        'brake': _sample_brake(common_distance, telem1['distance'], telem1['brake']),
         'lap_time': telem1.get('lap_time'),  # Pass through lap time
     }
 
@@ -173,7 +187,7 @@ def synchronize_telemetry(
         'y': np.interp(common_distance, telem2['distance'], telem2['y']).tolist(),
         'speed': np.interp(common_distance, telem2['distance'], telem2['speed']).tolist(),
         'throttle': np.interp(common_distance, telem2['distance'], telem2['throttle']).tolist(),
-        'brake': np.interp(common_distance, telem2['distance'], telem2['brake']).tolist(),
+        'brake': _sample_brake(common_distance, telem2['distance'], telem2['brake']),
         'lap_time': telem2.get('lap_time'),  # Pass through lap time
     }
 

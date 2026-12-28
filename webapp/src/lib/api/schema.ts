@@ -1033,7 +1033,10 @@ export interface components {
       driver: string
       /** Team */
       team: string
-      /** Driver2 */
+      /**
+       * Driver2
+       * @description Optional rival driver code accepted for compatibility and ignored.
+       */
       driver2?: string | null
       /** Lap Range */
       lap_range?: [number, number] | null
@@ -1191,7 +1194,7 @@ export interface components {
       }
       /**
        * Summary
-       * @description Natural-language summary produced by LM Studio.
+       * @description Short local summary of the tool result.
        * @default
        */
       summary: string

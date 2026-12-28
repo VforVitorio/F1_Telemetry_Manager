@@ -12,16 +12,14 @@
 //   (reads history text, typed report evidence, and selected session context)
 
 import type { EventSourceMessage } from 'eventsource-parser'
+import { isToolError } from '../../features/chat/components/toolResultParsing'
 import { activePlanHost, type Selection } from './chatgptPlan'
 import { postStream } from './sse'
 
 export type DisplayType = 'metrics' | 'strategy_card' | 'table' | 'chart' | 'text'
 
-/** One tool's structured output, exactly as chat_engine._build_tool_result_payload
- *  builds it. `data` is tool-shaped, not schema'd (ToolResultData.data is a bare
- *  dict server-side) — a display_type-specific renderer narrows it per
- *  `tool_name`; this foundation sprint only needs to carry it opaquely through
- *  to a thin JSON-disclosure placeholder. */
+/** One tool's output. SSE data is normalized to a record, and each renderer
+ *  narrows that record for its tool. */
 export interface ToolResult {
   tool_name: string
   display_type: DisplayType
@@ -118,6 +116,13 @@ function numOrUndef(raw: unknown): number | undefined {
 
 const DISPLAY_TYPES: readonly DisplayType[] = ['metrics', 'strategy_card', 'table', 'chart', 'text']
 
+function normalizeToolData(raw: unknown): Record<string, unknown> {
+  if (Array.isArray(raw)) return raw.length > 0 ? { items: raw } : {}
+  if (typeof raw === 'string') return raw.trim() ? { value: raw } : {}
+  if (typeof raw === 'number' || typeof raw === 'boolean') return { value: raw }
+  return asRecord(raw)
+}
+
 function toToolResult(raw: unknown): ToolResult | null {
   const d = asRecord(raw)
   const displayType = DISPLAY_TYPES.includes(d.display_type as DisplayType)
@@ -127,7 +132,7 @@ function toToolResult(raw: unknown): ToolResult | null {
   return {
     tool_name: d.tool_name,
     display_type: displayType,
-    data: asRecord(d.data),
+    data: normalizeToolData(d.data),
     summary: str(d.summary),
   }
 }
@@ -245,18 +250,21 @@ const REPORT_TEMPERATURE = 0.4
  *  chart payloads (race_data et al.) run to hundreds of rows otherwise. */
 const TOOL_EVIDENCE_MAX_CHARS = 600
 
-/** Successful runs carry data. Failed runs carry the engine's error summary. */
+/** Prefer successful tool data. Use the public summary for empty or failed runs. */
 function reportEvidence(message: HistorySourceMessage): ReportEvidence | undefined {
-  const data = message.toolResult?.data
-  const summary = message.content
-  const evidence = summary.trim()
-    ? { summary }
-    : data && Object.keys(data).length > 0
-      ? { data }
-      : undefined
+  const data = normalizeToolData(message.toolResult?.data)
+  const failed = isToolError(data)
+  const summary = message.content.trim()
+    ? message.content
+    : failed
+      ? 'Unable to complete the request.'
+      : ''
+  const evidence =
+    !failed && Object.keys(data).length > 0 ? { data } : summary ? { summary } : undefined
   if (!evidence || JSON.stringify(evidence).length <= TOOL_EVIDENCE_MAX_CHARS) return evidence
 
-  let preview = (summary.trim() ? summary : JSON.stringify(data)).slice(0, TOOL_EVIDENCE_MAX_CHARS)
+  const text = 'data' in evidence ? JSON.stringify(evidence.data) : evidence.summary
+  let preview = text.slice(0, TOOL_EVIDENCE_MAX_CHARS)
   while (JSON.stringify({ preview, truncated: true }).length > TOOL_EVIDENCE_MAX_CHARS) {
     preview = preview.slice(0, Math.floor(preview.length / 2))
   }

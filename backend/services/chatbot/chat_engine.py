@@ -47,6 +47,7 @@ from backend.services.chatbot.llm_service import (
     LLMServiceError,
     bounded_tool_evidence,
     build_messages,
+    normalize_json_floats,
     require_chat_provider,
     send_message,
     stream_message,
@@ -73,6 +74,15 @@ _MAX_TOOLS_PER_TURN = 1
 # once the wrapped generator is exhausted — distinct from any real chunk value
 # (including an empty string), so it can never be mistaken for streamed text.
 _SYNC_STREAM_DONE = object()
+
+_EMPTY_TOOL_SUMMARY = "No data returned."
+_TOOL_RESULT_SUMMARIES = {
+    DisplayType.CHART: "Chart data returned.",
+    DisplayType.METRICS: "Metrics returned.",
+    DisplayType.STRATEGY_CARD: "Strategy recommendation returned.",
+    DisplayType.TABLE: "Table data returned.",
+    DisplayType.TEXT: "Tool completed.",
+}
 
 
 # Pirelli-style brevity for the chat: short, expert, bilingual.  The model
@@ -272,7 +282,15 @@ async def get_response(
         if event_name == "token":
             accumulated_text += payload.get("token", "")
         elif event_name == "tool_result":
-            tool_result_payload = payload.get("tool_result")
+            tool_result_payload = normalize_json_floats(payload["tool_result"])
+            # The buffered response schema requires an object, unlike the SSE wire.
+            data = tool_result_payload["data"]
+            if data is None or _is_empty_tool_data(data):
+                tool_result_payload["data"] = {}
+            elif isinstance(data, list):
+                tool_result_payload["data"] = {"items": data}
+            elif not isinstance(data, dict):
+                tool_result_payload["data"] = {"value": data}
         elif event_name == "done":
             metadata = {k: v for k, v in payload.items() if k != "stage"}
 
@@ -468,8 +486,10 @@ async def _stream_tool_response(
     tool_data, tool_error = await _safe_call_tool(tool_name, tool_args, request_id=request_id)
 
     tool_result_payload = _build_tool_result_payload(tool_name, tool_data, tool_error)
+    fallback_text = _EMPTY_TOOL_SUMMARY
     if tool_result_payload is not None:
         yield ("tool_result", {"tool_result": tool_result_payload})
+        fallback_text = tool_result_payload["summary"]
 
     set_stage(request_id, "summarizing_with_llm")
     yield ("stage", {"stage": "summarizing_with_llm"})
@@ -486,8 +506,7 @@ async def _stream_tool_response(
             model,
             temperature,
             max_tokens,
-            tool_name,
-            tool_error,
+            fallback_text,
         ):
             yield event
         return
@@ -498,7 +517,7 @@ async def _stream_tool_response(
         temperature=temperature,
         max_tokens=max_tokens,
     )
-    summary_text = _extract_text(summary_response) or _fallback_summary(tool_name, tool_error)
+    summary_text = _extract_text(summary_response) or fallback_text
 
     yield ("token", {"token": summary_text})
 
@@ -510,8 +529,7 @@ async def _stream_summary_deltas(
     model: str | None,
     temperature: float,
     max_tokens: int,
-    tool_name: str,
-    tool_error: str | None,
+    fallback_text: str,
 ) -> AsyncGenerator[tuple[str, dict[str, Any]], None]:
     """Stream the tool-summary LLM call as live token deltas.
 
@@ -543,9 +561,7 @@ async def _stream_summary_deltas(
                 temperature=temperature,
                 max_tokens=max_tokens,
             )
-            summary_text = _extract_text(summary_response) or _fallback_summary(
-                tool_name, tool_error
-            )
+            summary_text = _extract_text(summary_response) or fallback_text
             yield ("token", {"token": summary_text})
             yield ("done", _done_metadata(summary_response))
             return
@@ -555,7 +571,7 @@ async def _stream_summary_deltas(
         return
 
     if not collected.strip():
-        yield ("token", {"token": _fallback_summary(tool_name, tool_error)})
+        yield ("token", {"token": fallback_text})
 
     yield ("done", {"llm_model": model, "tokens_used": None})
 
@@ -632,7 +648,8 @@ async def _safe_call_tool(
         data = await call_mcp_tool(name, args, request_id=request_id)
         if isinstance(data, dict) and (data.get("error") or data.get("detail")):
             return None, TOOL_ERROR
-        return data, None
+        # A completed dispatch with no value is still a tool result.
+        return ({} if data is None else data), None
     except ProviderConfigurationError:
         raise
     except Exception as exc:
@@ -836,12 +853,35 @@ def _build_tool_result_payload(
         return None
 
     display_type = _resolve_display_type(name, tool_error is not None)
+    if tool_error is not None:
+        data = {"error": TOOL_ERROR}
+        summary = "Unable to complete the request."
+    else:
+        data = tool_data
+        summary = _tool_success_summary(display_type, data)
+
     return {
         "tool_name": name,
         "display_type": display_type.value,
-        "data": tool_data if tool_data is not None else {"error": tool_error},
-        "summary": tool_error or "",
+        "data": data,
+        "summary": summary,
     }
+
+
+def _tool_success_summary(display_type: DisplayType, data: Any) -> str:
+    """Describe the result using its rendering type or collection size."""
+    if _is_empty_tool_data(data):
+        return _EMPTY_TOOL_SUMMARY
+    if isinstance(data, list):
+        count = len(data)
+        return "1 item returned." if count == 1 else f"{count} items returned."
+    return _TOOL_RESULT_SUMMARIES[display_type]
+
+
+def _is_empty_tool_data(data: Any) -> bool:
+    if isinstance(data, str):
+        return not data.strip()
+    return isinstance(data, (dict, list)) and not data
 
 
 def _resolve_display_type(tool_name: str, has_error: bool) -> DisplayType:
@@ -865,17 +905,6 @@ def _strip_prefix(name: str) -> str:
         if prefix and suffix and prefix in {"telemetry", "comparison", "circuit"}:
             return suffix
     return name
-
-
-def _fallback_summary(tool_name: str, tool_error: str | None) -> str:
-    """Produce a short stand-in when the LLM summary call returns nothing."""
-    if tool_error:
-        return f"_The {tool_name} tool failed: {tool_error}.  Try again or adjust the parameters._"
-    return (
-        f"_The {tool_name} tool ran successfully but the model summary "
-        f"came back empty.  The structured result is rendered above; "
-        f"you can ask a follow-up for context._"
-    )
 
 
 def _done_metadata(response: dict[str, Any]) -> dict[str, Any]:
