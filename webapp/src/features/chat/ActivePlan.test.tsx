@@ -237,6 +237,22 @@ it('keeps the streamed summary in chat and sends structured evidence with the pi
   ])
 })
 
+it.each(['', 'Metrics returned.'])('does not save a missing report: %s', async (response) => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json(status))
+    .mockResolvedValueOnce(
+      Response.json({ response, tool_result: { summary: 'Metrics returned.' } }),
+    )
+  vi.stubGlobal('fetch', fetch)
+  renderReports()
+  fireEvent.click(screen.getByRole('button', { name: 'Generate report' }))
+  expect(screen.getByRole('button', { name: 'Generating…' })).toBeDisabled()
+  expect(await screen.findByRole('button', { name: 'Generate report' })).toBeEnabled()
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(useChatStore.getState().reports).toEqual([])
+})
+
 it('rejects a stale effort before submitting report history', async () => {
   const fetch = vi
     .fn()
