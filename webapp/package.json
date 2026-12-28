@@ -11,6 +11,7 @@
     "lint": "oxlint",
     "typecheck": "tsc -b",
     "test": "vitest run",
+    "test:bun": "bun --no-env-file --no-install ./node_modules/vitest/vitest.mjs run --pool=threads --maxWorkers=4 --isolate",
     "test:watch": "vitest",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

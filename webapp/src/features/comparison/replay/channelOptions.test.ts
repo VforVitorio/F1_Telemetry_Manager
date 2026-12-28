@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Pure-function tests for the channel grid's ECharts option builders. No
 // ECharts instance, no React, no canvas — just asserting the shape of the
 // plain objects channelOptions.ts returns. These options are built once and

@@ -82,17 +82,13 @@ function renderTransport(clock: ReplayClock) {
 }
 
 describe('Play is a real, clickable HTML button', () => {
-  it('exposes an enabled Play button with an accessible name', () => {
-    renderTransport(fakeClock())
+  it('exposes an enabled Play button that toggles the clock once', () => {
+    const toggle = vi.fn()
+    renderTransport(fakeClock({ toggle }))
     const play = screen.getByRole('button', { name: /play/i })
     expect(play).toBeEnabled()
     expect(play.tagName).toBe('BUTTON')
-  })
-
-  it('clicking Play drives the clock (not a dead canvas)', () => {
-    const toggle = vi.fn()
-    renderTransport(fakeClock({ toggle }))
-    fireEvent.click(screen.getByRole('button', { name: /play/i }))
+    fireEvent.click(play)
     expect(toggle).toHaveBeenCalledTimes(1)
   })
 })

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { applyLapFilters, detectOutlierIndices } from './outliers'
 import type { LapTime } from '@/lib/api/telemetry'

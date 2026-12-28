@@ -1,112 +1,128 @@
-"""Provider request timeouts must stay within the platform's supported range.
-
-A ``None`` timeout on the LM Studio path let a hung local model freeze the
-backend forever (``requests`` treats ``timeout=None`` as "wait indefinitely").
-These tests pin that ``DEFAULT_TIMEOUT`` stays a real positive number for every
-provider, and that the ``F1_LLM_TIMEOUT`` env override reaches both completion paths.
-"""
+"""Verify import-time timeouts and both provider request paths in cold children."""
 
 from __future__ import annotations
 
-import json
-import math
+import importlib.util
 import os
 import subprocess
 import sys
+from pathlib import Path
+from unittest.mock import call, patch
 
 import pytest
 
+from tests.fake_openai import build_completion
 
-def _provider_timeout_process(
-    monkeypatch, provider: str, override: str | None = None
-) -> subprocess.CompletedProcess[str]:
-    """Inspect import-time configuration without replacing other tests' exception types."""
-    monkeypatch.setenv("F1_LLM_PROVIDER", provider)
-    if override is None:
-        monkeypatch.delenv("F1_LLM_TIMEOUT", raising=False)
-    else:
-        monkeypatch.setenv("F1_LLM_TIMEOUT", override)
-    return subprocess.run(
-        [
-            sys.executable,
-            "-B",
-            "-c",
-            "from backend.services.chatbot.llm_service import DEFAULT_TIMEOUT; print(DEFAULT_TIMEOUT)",
-        ],
-        env=os.environ.copy(),
-        capture_output=True,
-        text=True,
-    )
+INVALID_TIMEOUTS = ("NaN", "Infinity", "-Infinity", "0", "-1", "86401", "1e30", "bad")
+TIMEOUT_ERROR = "F1_LLM_TIMEOUT must be greater than 0 and at most 86400 seconds"
 
 
-@pytest.mark.parametrize(("provider", "expected"), [("lmstudio", 120), ("openai", 60)])
-def test_provider_default_timeout_is_finite_and_expected(monkeypatch, provider, expected):
-    result = _provider_timeout_process(monkeypatch, provider)
-    assert result.returncode == 0, result.stderr
-    timeout = float(result.stdout.strip())
-    assert math.isfinite(timeout) and timeout == expected
+class _ProviderResponse:
+    """Return one completion or a two-delta SSE response."""
 
-
-@pytest.mark.parametrize(("provider", "override"), [("lmstudio", "42"), ("openai", "37")])
-def test_timeout_override_reaches_normal_and_streaming_requests(monkeypatch, provider, override):
-    monkeypatch.setenv("F1_LLM_PROVIDER", provider)
-    monkeypatch.setenv("F1_LLM_TIMEOUT", override)
-    source = """
-import json
-from unittest.mock import patch
-from backend.services.chatbot import llm_service
-
-calls = []
-class Response:
     status_code = 200
+
     def json(self):
-        return {"ok": True}
+        return build_completion("ok")
+
     def iter_lines(self):
-        return [b'data: {"choices":[{"delta":{"content":"ok"}}]}', b'data: [DONE]']
+        return [
+            b'data: {"choices":[{"delta":{"content":"ok"}}]}',
+            b'data: {"choices":[{"delta":{"content":"!"}}]}',
+            b"data: [DONE]",
+            b'data: {"choices":[{"delta":{"content":"after done"}}]}',
+        ]
 
-def post(*args, **kwargs):
-    calls.append(kwargs)
-    return Response()
 
-with patch.object(llm_service.requests, "post", side_effect=post):
-    llm_service.send_message([{"role": "user", "content": "probe"}])
-    chunks = list(llm_service.stream_message([{"role": "user", "content": "probe"}]))
+def _assert_requests(service, provider: str, timeout: float, case: str):
+    label = f"{provider}/{case}"
+    assert service.LLM_PROVIDER == provider, label
+    assert service.DEFAULT_TIMEOUT == timeout, label
+    messages = [{"role": "user", "content": "probe"}]
+    with patch.object(service.requests, "post", return_value=_ProviderResponse()) as post:
+        response = service.send_message(messages, model="gpt-probe")
+        chunks = list(service.stream_message(messages, model="gpt-probe"))
 
-print(json.dumps({
-    "count": len(calls),
-    "completion_modes": [call["json"]["stream"] for call in calls],
-    "transport_stream": [call.get("stream", False) for call in calls],
-    "timeouts": [call["timeout"] for call in calls],
-    "chunks": chunks,
-}))
-"""
+    assert response == build_completion("ok"), label
+    assert chunks == ["ok", "!"], label
+    token_key = "max_completion_tokens" if provider == "openai" else "max_tokens"
+    payload = {"messages": messages, "model": "gpt-probe", "temperature": 0.7, token_key: 1000}
+    headers = {"Content-Type": "application/json"}
+    assert post.call_args_list == [
+        call(
+            service.COMPLETIONS_URL,
+            headers=headers,
+            json={**payload, "stream": False},
+            timeout=timeout,
+        ),
+        call(
+            service.COMPLETIONS_URL,
+            headers=headers,
+            json={**payload, "stream": True},
+            stream=True,
+            timeout=timeout,
+        ),
+    ], label
+
+
+def _load_with_timeout(spec, value: str):
+    with patch.dict(os.environ, {"F1_LLM_TIMEOUT": value}):
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+def _probe_provider(provider: str, default: float, override: str):
+    from backend.services.chatbot import llm_service
+
+    _assert_requests(llm_service, provider, default, "default")
+    spec = llm_service.__spec__
+    assert spec is not None and spec.loader is not None, provider
+    canonical_error = llm_service.LLMServiceError
+
+    overridden = _load_with_timeout(spec, override)
+    _assert_requests(overridden, provider, float(override), f"override={override}")
+    assert _load_with_timeout(spec, "86400").DEFAULT_TIMEOUT == 86400.0, f"{provider}/86400"
+    for value in INVALID_TIMEOUTS:
+        try:
+            _load_with_timeout(spec, value)
+        except ValueError as exc:
+            assert str(exc) == TIMEOUT_ERROR, f"{provider}/{value!r}: {exc}"
+        else:
+            raise AssertionError(f"{provider} accepted invalid timeout {value!r}")
+
+    assert sys.modules[llm_service.__name__] is llm_service, provider
+    assert llm_service.LLMServiceError is canonical_error, provider
+    assert llm_service.DEFAULT_TIMEOUT == default, provider
+    assert "F1_LLM_TIMEOUT" not in os.environ, provider
+
+
+@pytest.mark.parametrize(
+    ("provider", "default", "override"),
+    [("lmstudio", 120, "42"), ("openai", 60, "37")],
+    ids=["lmstudio", "openai"],
+)
+def test_provider_timeouts_in_cold_process(provider, default, override):
+    env = {
+        **os.environ,
+        "F1_LLM_PROVIDER": provider,
+        "PYTHON_DOTENV_DISABLED": "1",
+        "OPENAI_API_KEY": "",
+    }
+    env.pop("F1_LLM_TIMEOUT", None)
+    command = [sys.executable, "-B", "-X", "utf8", "-m", "tests.test_llm_timeout"]
     result = subprocess.run(
-        [sys.executable, "-B", "-c", source],
-        env=os.environ.copy(),
+        [*command, provider, str(default), override],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert result.returncode == 0, (
+        f"{provider} timeout probe failed:\n{result.stdout}{result.stderr}"
     )
 
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {
-        "count": 2,
-        "completion_modes": [False, True],
-        "transport_stream": [False, True],
-        "timeouts": [float(override), float(override)],
-        "chunks": ["ok"],
-    }
 
-
-@pytest.mark.parametrize("provider", ["lmstudio", "openai"])
-def test_timeout_accepts_the_maximum_supported_value(monkeypatch, provider):
-    result = _provider_timeout_process(monkeypatch, provider, "86400")
-    assert result.returncode == 0, result.stderr
-    assert float(result.stdout.strip()) == 86400.0
-
-
-@pytest.mark.parametrize("provider", ["lmstudio", "openai"])
-@pytest.mark.parametrize("override", ["NaN", "Infinity", "-Infinity", "0", "-1", "86401", "1e30"])
-def test_timeout_rejects_non_finite_or_out_of_range_overrides(monkeypatch, provider, override):
-    result = _provider_timeout_process(monkeypatch, provider, override)
-    assert result.returncode != 0
-    assert "F1_LLM_TIMEOUT must be greater than 0 and at most 86400 seconds" in result.stderr
+if __name__ == "__main__":
+    _probe_provider(sys.argv[1], float(sys.argv[2]), sys.argv[3])

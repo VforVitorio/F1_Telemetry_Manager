@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { afterEach, describe, it, expect } from 'vitest'
+import { cleanup, render, screen, fireEvent } from '@testing-library/react'
 import {
   createRootRoute,
   createRoute,
@@ -50,71 +50,55 @@ const NAV_LINKS: Array<[name: string, href: string]> = [
   ['Chat', '/chat'],
 ]
 
+const SECTION_LABELS = ['Telemetry', 'Pit wall', 'Assist']
+
 describe('Rail', () => {
-  it('toggles railCollapsed in the UI store on click', async () => {
-    useUiStore.setState({ railCollapsed: false })
-    renderRail()
-
-    const toggle = await screen.findByRole('button', { name: /collapse navigation/i })
-    fireEvent.click(toggle)
-
-    expect(useUiStore.getState().railCollapsed).toBe(true)
+  afterEach(() => {
+    cleanup()
+    useUiStore.setState({ railCollapsed: useUiStore.getInitialState().railCollapsed })
   })
 
-  it('renders the brand block linking home', async () => {
+  it('shows the brand, routes and section labels before collapsing', async () => {
     useUiStore.setState({ railCollapsed: false })
     renderRail()
 
-    const brandLink = await screen.findByRole('link', { name: /f1 stratlab/i })
-    expect(brandLink).toHaveAttribute('href', '/')
-  })
-
-  it('renders all 7 nav links with their routes', async () => {
-    useUiStore.setState({ railCollapsed: false })
-    renderRail()
-
+    const collapse = await screen.findByRole('button', { name: /collapse navigation/i })
+    expect(screen.getByRole('link', { name: /f1 stratlab/i })).toHaveAttribute('href', '/')
     for (const [name, href] of NAV_LINKS) {
-      const link = await screen.findByRole('link', { name })
-      expect(link).toHaveAttribute('href', href)
+      expect(screen.getByRole('link', { name }), name).toHaveAttribute('href', href)
     }
+    for (const label of SECTION_LABELS) {
+      expect(screen.getByText(label)).toBeInTheDocument()
+    }
+
+    fireEvent.click(collapse)
+    expect(useUiStore.getState().railCollapsed).toBe(true)
+    expect(screen.getByRole('button', { name: /expand navigation/i })).toBeInTheDocument()
   })
 
-  it('groups the nav under the Telemetry, Pit wall and Assist section labels', async () => {
-    useUiStore.setState({ railCollapsed: false })
-    renderRail()
-
-    expect(await screen.findByText('Telemetry')).toBeInTheDocument()
-    expect(screen.getByText('Pit wall')).toBeInTheDocument()
-    expect(screen.getByText('Assist')).toBeInTheDocument()
-  })
-
-  it('collapses section labels to a divider instead of rendering the text', async () => {
+  it('keeps collapsed links accessible and restores the section labels on expand', async () => {
     useUiStore.setState({ railCollapsed: true })
     renderRail()
 
     // Section eyebrows are fully unmounted when collapsed (swapped for a
     // plain divider rule), not just visually hidden — there's no room at
     // 76px for the text, so the grouping survives as a rule instead.
-    await screen.findByRole('button', { name: /expand navigation/i })
-    expect(screen.queryByText('Telemetry')).not.toBeInTheDocument()
-    expect(screen.queryByText('Pit wall')).not.toBeInTheDocument()
-    expect(screen.queryByText('Assist')).not.toBeInTheDocument()
-  })
-
-  it('hides text labels but keeps them mounted with a title tooltip when collapsed', async () => {
-    useUiStore.setState({ railCollapsed: true })
-    renderRail()
-
-    const dashboardLink = await screen.findByRole('link', { name: 'Dashboard' })
+    const expand = await screen.findByRole('button', { name: /expand navigation/i })
+    for (const label of SECTION_LABELS) {
+      expect(screen.queryByText(label), label).not.toBeInTheDocument()
+    }
+    const dashboardLink = screen.getByRole('link', { name: 'Dashboard' })
     expect(dashboardLink).toHaveAttribute('title', 'Dashboard')
     expect(screen.getByText('Dashboard')).toHaveClass('hidden')
     expect(screen.getByText('F1 StratLab')).toHaveClass('hidden')
-  })
 
-  it('shows the expand-navigation button when collapsed', async () => {
-    useUiStore.setState({ railCollapsed: true })
-    renderRail()
-
-    expect(await screen.findByRole('button', { name: /expand navigation/i })).toBeInTheDocument()
+    fireEvent.click(expand)
+    expect(useUiStore.getState().railCollapsed).toBe(false)
+    expect(screen.getByRole('button', { name: /collapse navigation/i })).toBeInTheDocument()
+    for (const label of SECTION_LABELS) {
+      expect(screen.getByText(label)).toBeInTheDocument()
+    }
+    expect(screen.getByText('Dashboard')).not.toHaveClass('hidden')
+    expect(screen.getByText('F1 StratLab')).not.toHaveClass('hidden')
   })
 })

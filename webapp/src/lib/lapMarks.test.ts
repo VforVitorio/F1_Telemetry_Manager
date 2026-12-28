@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Fixture tests pinning parity with the Streamlit original's pit-detection
 // and outlier-masking helpers (chart_builders.py's `_detect_pit_laps` /
 // `_mask_pit_lap_outliers`), plus the delta-x alignment rule. Small captured
