@@ -67,12 +67,7 @@ ACTION_LITERALS = ("STAY_OUT", "PIT_NOW", "UNDERCUT", "OVERCUT", "ALERT", "DNF",
 class SimConfig:
     """Inputs required to drive one simulation run end-to-end.
 
-    ``driver2`` is an optional rival code carried in from ``SimulateRequest``.
-    **Nothing in this module reads it any more.** It used to reach the SSE
-    stream as ``StartEvent.driver2``, which no consumer rendered, and the only
-    other reader is ``_driver2_gap`` below, which nothing calls. It stays
-    because it is public request surface and removing it is an API decision,
-    not a cleanup; the dead helper is tracked separately.
+    ``driver2`` is accepted for compatibility and ignored by the simulator.
 
     ``interval_s`` is the artificial pause between ``lap`` events. The CLI
     uses this to give Rich panels enough wall-clock time to render; for SSE
@@ -232,20 +227,6 @@ def _load_laps_df(year: int) -> pd.DataFrame:
 def _resolve_race_dir(year: int, gp: str) -> Path:
     """Locate the per-race folder that ``RaceReplayEngine`` consumes."""
     return resolve_race_dir(year, gp)
-
-
-def _driver2_gap(lap_state: dict[str, Any], driver2: Optional[str]) -> Optional[float]:
-    """Interval (s) between our driver and ``driver2`` for gap_ahead stats.
-
-    Positive values mean ``driver2`` is behind us. ``None`` when the rival is
-    not present in the lap (DNF, not yet started, different stint length).
-    """
-    if not driver2:
-        return None
-    for r in lap_state.get("rivals", []):
-        if r.get("driver") == driver2:
-            return r.get("interval_to_driver_s")
-    return None
 
 
 def _lap_skip_reason(driver_st: dict[str, Any]) -> Optional[str]:

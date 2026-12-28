@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from backend.core.public_errors import TOOL_ERROR
 from backend.models.tool_schemas import DisplayType
 from backend.services.chatbot import chat_engine
 from backend.services.chatbot.chat_engine import (
@@ -20,7 +21,6 @@ from backend.services.chatbot.chat_engine import (
     _done_metadata,
     _extract_message,
     _extract_text,
-    _fallback_summary,
     _first_tool_call,
     _resolve_display_type,
     _strip_prefix,
@@ -143,34 +143,51 @@ class TestTrimForLlm:
 class TestBuildToolResultPayload:
     """The payload always exposes the four-field shape the frontend renderer needs."""
 
-    def test_success_payload(self):
-        payload = _build_tool_result_payload("compare_drivers", {"a": 1}, None)
-        assert payload["tool_name"] == "compare_drivers"
-        assert payload["display_type"] == "chart"
-        assert payload["data"] == {"a": 1}
-        assert payload["summary"] == ""
+    @pytest.mark.parametrize(
+        ("name", "display_type", "summary"),
+        [
+            ("compare_drivers", "chart", "Chart data returned."),
+            ("predict_pace", "metrics", "Metrics returned."),
+            ("predict_tire", "strategy_card", "Strategy recommendation returned."),
+            ("analyze_radio", "table", "Table data returned."),
+            ("unknown_tool", "text", "Tool completed."),
+        ],
+    )
+    def test_success_payload(self, name, display_type, summary):
+        data = {"untrusted": name, "rows": [None, "private text", 0]}
+        assert _build_tool_result_payload(name, data, None) == {
+            "tool_name": name,
+            "display_type": display_type,
+            "data": data,
+            "summary": summary,
+        }
 
-    def test_error_payload_renders_as_text(self):
-        payload = _build_tool_result_payload("predict_pace", None, "tool timed out")
-        assert payload["display_type"] == "text"
-        assert payload["data"] == {"error": "tool timed out"}
-        assert "tool timed out" in payload["summary"]
+    @pytest.mark.parametrize(
+        ("data", "summary"),
+        [
+            ({}, "No data returned."),
+            ([], "No data returned."),
+            ("  ", "No data returned."),
+            (["private text"], "1 item returned."),
+            ([None, "private text", 0], "3 items returned."),
+        ],
+    )
+    def test_collection_summary_preserves_data(self, data, summary):
+        payload = _build_tool_result_payload("predict_pace", data, None)
+        assert payload["data"] == data
+        assert payload["summary"] == summary
+
+    @pytest.mark.parametrize("data", [None, {"private": "tool timed out"}])
+    def test_error_payload_renders_as_safe_text(self, data):
+        assert _build_tool_result_payload("predict_pace", data, "tool timed out") == {
+            "tool_name": "predict_pace",
+            "display_type": "text",
+            "data": {"error": TOOL_ERROR},
+            "summary": "Unable to complete the request.",
+        }
 
     def test_no_data_no_error_returns_none(self):
         assert _build_tool_result_payload("predict_pace", None, None) is None
-
-
-class TestFallbackSummary:
-    """When the second LLM call returns nothing the user still sees something useful."""
-
-    def test_with_error_mentions_tool_name(self):
-        text = _fallback_summary("compare_drivers", "timeout")
-        assert "compare_drivers" in text
-        assert "timeout" in text
-
-    def test_without_error_mentions_tool_name(self):
-        text = _fallback_summary("predict_tire", None)
-        assert "predict_tire" in text
 
 
 class TestDoneMetadata:

@@ -47,7 +47,7 @@ function stringArray(raw: unknown): string[] {
  *  checked ahead of the `display_type` switch so an error never reaches a
  *  family renderer expecting real fields. */
 export function isToolError(data: Record<string, unknown>): boolean {
-  return 'error' in data && Object.keys(data).length <= 2
+  return Boolean(data.error) && Object.keys(data).length <= 2
 }
 
 export function toolErrorMessage(data: Record<string, unknown>): string {
