@@ -47,9 +47,14 @@ async def test_native_mcp_tools_reach_the_guarded_telemetry_routes(monkeypatch, 
     _launch(monkeypatch, tmp_path)
     monkeypatch.setattr(telemetry, "get_lap_times", lambda *args: [91])
     monkeypatch.setattr(telemetry, "get_lap_telemetry", lambda *args: {"speed": [300]})
+    monkeypatch.setenv("F1_STRAT_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr(telemetry.laps_cache, "_cache", {})
+    monkeypatch.setattr(telemetry, "_RACE_GAPS_CACHE", {})
+    monkeypatch.setattr(telemetry, "_RACE_SOURCES", {})
+    processed = tmp_path / "processed"
+    processed.mkdir()
     laps = pd.DataFrame([{"GP_Name": "Monza", "Driver": "VER", "TyreLife": 2}])
-    monkeypatch.setattr(telemetry, "get_laps_df", lambda year: laps)
-    monkeypatch.setattr(telemetry, "_race_frame_with_gaps", lambda year, gp, frame: frame)
+    laps.to_parquet(processed / "laps_featured_2025.parquet")
     monkeypatch.setattr(comparison, "fetch_lap_telemetry", lambda *args, **kwargs: {})
     monkeypatch.setattr(comparison, "prepare_comparison_data", lambda **kwargs: {"delta": [1]})
 
@@ -97,3 +102,5 @@ async def test_native_mcp_tools_reach_the_guarded_telemetry_routes(monkeypatch, 
             assert observed == [("GET", f"http://127.0.0.1:5188/api/v1/{path}", 200)]
             observed.clear()
         assert result[key] == expected
+        if name == "get_race_data":
+            assert result["race_data"][0]["TyreAge"] == 2

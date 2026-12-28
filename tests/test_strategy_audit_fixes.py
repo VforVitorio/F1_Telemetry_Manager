@@ -30,6 +30,8 @@ pytest.importorskip(
 
 from backend.api.v1.endpoints.strategy import (  # noqa: E402  (after importorskip)
     _build_lap_state_from_row,
+    _read_weather,
+    _resolve_race_dir,
     _safe_none,
     get_lap_state,
 )
@@ -137,8 +139,10 @@ def test_build_lap_state_from_row_includes_track_temp_start_and_prev_lap_time():
     """_build_lap_state_from_row must carry both fields (#486, #435)."""
     row, gp_df = _first_row_with_prev_lap_time()
     total_laps = int(gp_df["LapNumber"].max())
+    gp = str(row["GP_Name"])
+    weather = _read_weather(_resolve_race_dir(2025, gp))
 
-    lap_state = _build_lap_state_from_row(row, gp_df, str(row["GP_Name"]), 2025, total_laps)
+    lap_state = _build_lap_state_from_row(row, gp_df, gp, 2025, total_laps, weather)
 
     # In weather, not session_meta: that is the channel the track_temp_delta
     # consumer reads (wx['track_temp_start']), so the key must live there (#486).
@@ -147,7 +151,8 @@ def test_build_lap_state_from_row_includes_track_temp_start_and_prev_lap_time():
 
     # track_temp_start must be the session's chronologically FIRST TrackTemp
     # reading, not this lap's own value re-served as a constant (#486).
-    expected_start = float(gp_df.sort_values("LapNumber")["TrackTemp"].dropna().iloc[0])
+    first = weather.loc[weather["Time"].eq(weather["Time"].min()), "TrackTemp"]
+    expected_start = float(first.iloc[-1])
     assert lap_state["weather"]["track_temp_start"] == pytest.approx(expected_start)
 
     # prev_lap_time must come from the featured parquet's own Prev_LapTime
@@ -227,6 +232,62 @@ def test_build_lap_state_from_row_nan_tyre_life_stays_none():
     )
     assert lap_state["driver"]["tyre_life"] is None  # not the old 0 sentinel
     assert lap_state["driver"]["position"] == row["Position"]  # real value untouched
+
+
+@pytest.mark.parametrize("raw_fallback", [False, True])
+def test_lap_state_and_mcp_ignore_future_tyre_age_and_weather(monkeypatch, tmp_path, raw_fallback):
+    from backend.api.v1.endpoints import strategy
+    from backend.mcp_tools import _build_lap_state
+
+    race_dir = tmp_path / "raw" / "2025" / "Lusail"
+    race_dir.mkdir(parents=True)
+    (race_dir / "metadata.json").write_text('{"scheduled_laps": 57}', encoding="utf-8")
+    monkeypatch.setenv("F1_STRAT_DATA_ROOT", str(tmp_path))
+    laps = pd.DataFrame(
+        {
+            "Driver": ["NOR", "NOR", "VER", "NOR"],
+            "LapNumber": [9, 10, 10, 11],
+            "Time_s": [850.0, 940.0, 955.0, 1030.0],
+            "TyreLife": [4, 5, 6, 6],
+            "Position": [1, 1, 2, 1],
+            "LapTime_s": 90.0,
+            "Prev_LapTime": 90.0,
+            "GP_Name": "Lusail",
+            "Stint": 1,
+            "Compound": "MEDIUM",
+            "TrackTemp": 99.0,
+        }
+    )
+    weather = pd.DataFrame(
+        {
+            "Time": pd.to_timedelta([20, 940, 950], unit="s"),
+            "TrackTemp": [34.0, 33.0, 90.0],
+        }
+    )
+
+    def snapshot(frame, samples):
+        monkeypatch.setattr(strategy, "get_laps_df", lambda _: None if raw_fallback else frame)
+        monkeypatch.setattr(strategy, "_get_race_laps_df", lambda *_: frame)
+        monkeypatch.setattr(strategy, "_read_weather", lambda _: samples)
+        state = get_lap_state("Lusail", "NOR", 10, 2025)
+        assert _build_lap_state("Qatar Grand Prix", "Lando Norris", "10", "2025") == state
+        return state
+
+    full = snapshot(laps, weather)
+    altered_laps = laps.copy()
+    altered_laps.loc[altered_laps["LapNumber"].eq(11), "TyreLife"] = 0
+    altered_weather = weather.copy()
+    altered_weather.loc[2, "TrackTemp"] = 120.0
+    assert snapshot(altered_laps, altered_weather) == full
+    assert snapshot(laps.iloc[:3], weather.iloc[:2]) == full
+    assert full["driver"]["stint_baseline_tyre_life"] == 4
+    assert full["weather"]["track_temp_start"] == 34.0
+    assert full["weather"]["track_temp"] == 33.0
+    assert full["session_meta"]["total_laps"] == 57
+
+    no_sample = snapshot(laps, weather.iloc[2:])
+    assert no_sample["weather"]["track_temp_start"] is None
+    assert no_sample["weather"]["track_temp"] is None
 
 
 # ---------------------------------------------------------------------------

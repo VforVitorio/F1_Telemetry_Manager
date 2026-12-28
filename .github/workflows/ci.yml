@@ -81,6 +81,9 @@ jobs:
           uv run --frozen --no-sync pytest -v --junitxml=boundary-results.xml \
             tests/test_security_gp_boundaries.py \
             tests/test_security_public_errors.py \
+            tests/test_rag_chat_season_scope.py \
+            tests/test_mcp_strategy_json.py::test_legacy_parent_projection_drops_retrospective_inputs \
+            tests/test_strategy_fuel_fraction.py \
             tests/test_route_gp_scoping_source.py \
             tests/test_route_gp_scoping.py::test_scope_to_race_keeps_only_the_requested_gp_for_a_shared_driver_and_lap \
             tests/test_route_gp_scoping.py::test_tire_range_returns_predictions_from_only_the_requested_gp \

@@ -6,6 +6,10 @@ loader restores them from the raw per-race parquets on the way in. See
 """
 
 import logging
+from concurrent.futures import Future
+from copy import deepcopy
+from dataclasses import dataclass, field
+from threading import Lock
 from typing import Dict, Optional
 
 import pandas as pd
@@ -16,6 +20,17 @@ from backend.core.paths import get_data_root
 logger = logging.getLogger(__name__)
 
 _cache: Dict[int, pd.DataFrame] = {}
+_CACHE_LOCK = Lock()
+_MAX_CACHED_SEASONS = 3
+
+
+@dataclass(frozen=True)
+class _SeasonLoad:
+    refresh: bool
+    completion: Future[Optional[pd.DataFrame]] = field(default_factory=Future)
+
+
+_loads: dict[int, _SeasonLoad] = {}
 
 # The featured parquet's missing columns are restored by the PARENT package, because the
 # parent owns the data layer and every consumer needs the same answer. This module used
@@ -25,10 +40,77 @@ _cache: Dict[int, pd.DataFrame] = {}
 from src.f1_strat_manager.laps_augment import augment_featured_laps  # noqa: E402
 
 
+def _copy_laps_for_caller(frame: pd.DataFrame) -> pd.DataFrame:
+    owned = frame.copy(deep=True)
+    owned.index = frame.index.copy(deep=True)
+    owned.columns = frame.columns.copy(deep=True)
+    # The parent's season dictionaries return themselves on deepcopy. Keep that
+    # behavior within each caller's own snapshot, but detach their contents here.
+    stints = frame.attrs.get("stint_correction_windows")
+    if isinstance(stints, dict) and owned.attrs["stint_correction_windows"] is stints:
+        owned.attrs["stint_correction_windows"] = type(stints)(deepcopy(dict(stints)))
+    weather = frame.attrs.get("decision_weather")
+    if isinstance(weather, dict) and owned.attrs["decision_weather"] is weather:
+        owned.attrs["decision_weather"] = _copy_weather_windows(weather)
+    return owned
+
+
+def _copy_weather_windows(windows: dict) -> dict:
+    # _weather_by_driver stores each reading as (finish_ns, (numeric readings...)).
+    # Only the dictionaries around those scalar tuples need independent storage.
+    races = {
+        gp: {driver: laps.copy() for driver, laps in drivers.items()}
+        for gp, drivers in windows["races"].items()
+    }
+    return type(windows)(windows, races=races)
+
+
 def get_laps_df(year: int = 2025, *, refresh: bool = False) -> Optional[pd.DataFrame]:
-    """Load and cache featured laps, refreshing after warmup adds raw replay data."""
-    if not refresh and year in _cache:
-        return _cache[year]
+    """Return caller-owned featured laps, including independent season metadata."""
+    frame = _get_laps_snapshot(year, refresh=refresh)
+    return _copy_laps_for_caller(frame) if frame is not None else None
+
+
+def _get_laps_snapshot(year: int, *, refresh: bool = False) -> Optional[pd.DataFrame]:
+    """Borrow a read-only snapshot, sharing one load per season and refresh."""
+    with _CACHE_LOCK:
+        # Keep serving the last good snapshot while a refresh loads its replacement.
+        if not refresh and year in _cache:
+            return _cache[year]
+        pending = _loads.get(year)
+        if pending is not None and (not refresh or pending.refresh):
+            load = pending
+            leader = False
+        else:
+            # A refresh supersedes a cold load that started before the data changed.
+            load = _loads[year] = _SeasonLoad(refresh)
+            leader = True
+
+    if not leader:
+        return load.completion.result()
+
+    try:
+        frame = _load_laps(year)
+    except BaseException as exc:
+        with _CACHE_LOCK:
+            if _loads.get(year) is load:
+                del _loads[year]
+        load.completion.set_exception(exc)
+        raise
+
+    with _CACHE_LOCK:
+        if _loads.get(year) is load:
+            del _loads[year]
+            if frame is not None:
+                _cache.pop(year, None)
+                _cache[year] = frame
+                if len(_cache) > _MAX_CACHED_SEASONS:
+                    del _cache[next(iter(_cache))]
+    load.completion.set_result(frame)
+    return frame
+
+
+def _load_laps(year: int) -> Optional[pd.DataFrame]:
     try:
         path = contained_data_path("processed", f"laps_featured_{year}.parquet")
     except InvalidGPError:
@@ -38,7 +120,6 @@ def get_laps_df(year: int = 2025, *, refresh: bool = False) -> Optional[pd.DataF
         logger.warning("Featured season Parquet is not available")
         return None
     df = augment_featured_laps(pd.read_parquet(path), year, data_root=get_data_root())
-    _cache[year] = df
     logger.info("Loaded featured season Parquet")
     return df
 

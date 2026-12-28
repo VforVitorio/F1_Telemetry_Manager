@@ -81,11 +81,10 @@ def warmup(request: WarmupRequest) -> WarmupResult:
 def _prepare_strategy(year: int, gp: str) -> WarmupResult:
     # The API-boundary CI job mounts an earlier parent revision. Import these
     # capabilities only when warmup is actually requested.
+    from backend.utils.laps_cache import get_laps_df
+
     from src.f1_strat_manager.data_cache import ensure_strategy_data, race_folder
     from src.strategy.startup import prewarm_models
-
-    from backend.api.v1.endpoints.telemetry import invalidate_race_frames
-    from backend.utils.laps_cache import get_laps_df
 
     race_folder_name = race_folder(year, gp)
     raw_parts = ("raw", str(year), race_folder_name)
@@ -111,7 +110,6 @@ def _prepare_strategy(year: int, gp: str) -> WarmupResult:
 
     if not has_timing(laps):
         laps = get_laps_df(year, refresh=True)
-        invalidate_race_frames(year)
         if not has_timing(laps):
             raise FileNotFoundError("Selected race has no usable session timing")
 

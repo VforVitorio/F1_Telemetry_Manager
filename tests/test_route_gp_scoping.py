@@ -181,6 +181,45 @@ def test_scope_to_race_keeps_only_the_requested_gp_for_a_shared_driver_and_lap()
     pd.testing.assert_frame_equal(scoped, season.iloc[[1]])
 
 
+def test_http_and_mcp_specialists_receive_the_same_observed_frame(tmp_path):
+    pytest.importorskip("fastmcp")
+    from backend.api.v1.endpoints import strategy
+    from backend.mcp_tools import _scope_to_race as scope_mcp_frame
+
+    from src.f1_strat_manager import laps_augment
+
+    if not hasattr(laps_augment, "decision_weather_at"):
+        pytest.skip("requires the parent decision weather overlay")
+
+    race_dir = tmp_path / "raw" / "2025" / "Lusail"
+    race_dir.mkdir(parents=True)
+    raw = pd.DataFrame(
+        {
+            "Driver": ["NOR", "VER", "NOR"],
+            "LapNumber": [10, 10, 11],
+            "Time": pd.to_timedelta([940, 955, 1030], unit="s"),
+            "TrackStatus": "1",
+        }
+    )
+    raw.to_parquet(race_dir / "laps.parquet")
+    weather = pd.DataFrame(
+        {"Time": pd.to_timedelta([940, 950], unit="s"), "TrackTemp": [33.0, 90.0]}
+    )
+    weather.to_parquet(race_dir / "weather.parquet")
+    featured = raw[["Driver", "LapNumber"]].assign(GP_Name="Lusail", TrackTemp=99.0)
+    season = pd.concat([featured.assign(GP_Name="Austin"), featured], ignore_index=True)
+    augmented = laps_augment.augment_featured_laps(season, 2025, data_root=tmp_path)
+    state = _lap_state("Qatar Grand Prix", "NOR", 10)
+
+    scoped = strategy._scope_to_race(augmented, state)
+
+    assert scoped["GP_Name"].tolist() == ["Lusail", "Lusail"]
+    assert scoped["LapNumber"].tolist() == [10, 10]
+    assert scoped["TrackTemp"].tolist() == [33.0, 33.0]
+    pd.testing.assert_frame_equal(scope_mcp_frame(augmented, state), scoped)
+    assert augmented["TrackTemp"].eq(99.0).all()
+
+
 def test_tire_range_returns_predictions_from_only_the_requested_gp(monkeypatch):
     import sys
     from types import ModuleType, SimpleNamespace
@@ -208,12 +247,17 @@ def test_tire_range_returns_predictions_from_only_the_requested_gp(monkeypatch):
         LapTime_s=90.0,
         TrackStatus="1",
     )
-    agent = SimpleNamespace(
-        cfg=SimpleNamespace(cluster_for=lambda _gp, _default: 1, team_id_map={}),
-        session_meta={},
-        bundles={},
-        _get_driver_stint=lambda _driver, _tyre_life: None,
-    )
+    observed = []
+
+    class Agent:
+        cfg = SimpleNamespace(cluster_for=lambda _gp, _default: 1, team_id_map={})
+        bundles = {}
+
+        def _get_driver_stint(self, _driver, _tyre_life):
+            observed.append((self.laps_df, self.session_meta["fastest_lap_s"]))
+
+    agent = Agent()
+    season.loc[season["GP_Name"].eq("Lusail") & season["LapNumber"].eq(2), "LapTime_s"] = 80.0
 
     class _TireAgentConfig:
         _TRAINED_CLUSTER_MEAN_LAP_S = {}
@@ -232,5 +276,7 @@ def test_tire_range_returns_predictions_from_only_the_requested_gp(monkeypatch):
 
     assert result["count"] == 2
     assert [row["actual"] for row in result["predictions"]] == [0.3, 0.4]
-    assert set(agent.laps_df["GP_Name"]) == {"Lusail"}
-    assert agent.laps_df is not season
+    assert [frame["LapNumber"].tolist() for frame, _ in observed] == [[1], [1, 2]]
+    assert [fastest for _, fastest in observed] == [90.0, 80.0]
+    assert all(set(frame["GP_Name"]) == {"Lusail"} and frame is not season for frame, _ in observed)
+    assert not hasattr(agent, "laps_df")

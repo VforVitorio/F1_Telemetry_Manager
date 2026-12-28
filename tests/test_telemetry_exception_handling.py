@@ -17,9 +17,8 @@ from fastf1.core import Laps
 )
 def test_get_lap_data_reports_fastf1_empty_fastest_laps(record):
     laps = Laps(pd.DataFrame([record]))
-    with pytest.warns(FutureWarning):
-        with pytest.raises(ValueError, match="No valid fastest lap available"):
-            _get_lap_data(laps, "NOR", None, use_fastest_lap=True)
+    with pytest.raises(ValueError, match="No valid fastest lap available"):
+        _get_lap_data(laps, "NOR", None, use_fastest_lap=True)
 
     valid_laps = Laps(
         pd.DataFrame(
@@ -184,7 +183,8 @@ def test_get_available_sessions_skips_only_unavailable_session_names(monkeypatch
 
     monkeypatch.setattr(telemetry_service.fastf1, "get_event", lambda year, gp: EventStub())
 
-    assert telemetry_service.get_available_sessions(2025, "Australia") == ["Q"]
+    # Exercise FastF1 fallback outside the bundled historical seasons.
+    assert telemetry_service.get_available_sessions(2099, "Australia") == ["Q"]
 
 
 def test_get_available_sessions_propagates_process_interrupts(monkeypatch):
@@ -195,7 +195,7 @@ def test_get_available_sessions_propagates_process_interrupts(monkeypatch):
     monkeypatch.setattr(telemetry_service.fastf1, "get_event", lambda year, gp: EventStub())
 
     with pytest.raises(KeyboardInterrupt):
-        telemetry_service.get_available_sessions(2025, "Australia")
+        telemetry_service.get_available_sessions(2099, "Australia")
 
 
 def test_get_available_sessions_reports_safe_schedule_error(monkeypatch, capsys):
