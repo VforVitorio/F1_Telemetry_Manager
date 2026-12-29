@@ -296,6 +296,7 @@ async def get_response(
 
     return {
         "response": accumulated_text,
+        "fallback": metadata.get("fallback", False) or not accumulated_text.strip(),
         "tool_result": tool_result_payload,
         "llm_model": metadata.get("llm_model"),
         "tokens_used": metadata.get("tokens_used"),
@@ -422,7 +423,9 @@ async def _stream_plain_response(
     fails.
     """
     text = _strip_leaked_tool_call((assistant_msg.get("content") or "").strip())
+    metadata = _done_metadata(raw_response)
     if not text:
+        metadata["fallback"] = True
         text = (
             "_(No response from the language model. Try rephrasing the "
             "question or check the backend logs.)_"
@@ -439,7 +442,7 @@ async def _stream_plain_response(
         return
 
     yield ("token", {"token": text})
-    yield ("done", _done_metadata(raw_response))
+    yield ("done", metadata)
 
 
 async def _stream_refused_tool(

@@ -306,7 +306,11 @@ async function parseReportResponse(res: Response): Promise<string> {
   const result = asRecord(body)
   const response = str(result.response)
   const receipt = str(asRecord(result.tool_result).summary)
-  if (!response.trim() || response.trim() === receipt.trim()) {
+  if (
+    res.headers.get('X-StratLab-Fallback') === '1' ||
+    !response.trim() ||
+    response.trim() === receipt.trim()
+  ) {
     throw new Error('The model did not produce a report. Please try again.')
   }
   return response
