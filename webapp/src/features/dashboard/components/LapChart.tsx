@@ -14,7 +14,7 @@
 // plotted point (round-2 fix, see `docs/migration/design-specs/dashboard-round2.md#1`).
 
 import { useCallback, useContext, useMemo, useRef } from 'react'
-import ReactECharts from 'echarts-for-react'
+import ReactECharts from '@/charts/ReactECharts'
 import type { ECharts, EChartsOption } from 'echarts'
 import { registerF1Theme, useChartTheme } from '@/charts/registerEcharts'
 import { useFirstPaintAnimation } from '@/charts/useFirstPaintAnimation'
