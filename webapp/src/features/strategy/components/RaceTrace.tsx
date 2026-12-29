@@ -17,7 +17,7 @@
 // `buildTraceOption` below for why this matters here specifically.
 
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import ReactECharts from 'echarts-for-react'
+import ReactECharts from '@/charts/ReactECharts'
 import type {
   ECharts,
   EChartsOption,

@@ -1,16 +1,45 @@
-import * as echarts from 'echarts'
+import { BarChart, CustomChart, GaugeChart, LineChart, ScatterChart } from 'echarts/charts'
+import {
+  AxisPointerComponent,
+  GridComponent,
+  LegendComponent,
+  MarkAreaComponent,
+  MarkLineComponent,
+  MarkPointComponent,
+  ToolboxComponent,
+  TooltipComponent,
+} from 'echarts/components'
+import { registerTheme, use as registerModules } from 'echarts/core'
+import { LegacyGridContainLabel } from 'echarts/features'
+import { CanvasRenderer } from 'echarts/renderers'
 import { useUiStore } from '@/stores/ui'
 import { buildEchartsTheme, F1_LIGHT_THEME, F1_THEME } from './echartsTheme'
 
 let registered = false
 
-/** Register both F1 ECharts themes once (idempotent) — dark (`F1_THEME`) and
- *  light (`F1_LIGHT_THEME`). Call before mounting the first chart so every
- *  chart can pick either theme by name (see `useChartTheme`). */
+/** Register the chart modules and both F1 themes before mounting a chart. */
 export function registerF1Theme(): void {
   if (registered) return
-  echarts.registerTheme(F1_THEME, buildEchartsTheme('dark'))
-  echarts.registerTheme(F1_LIGHT_THEME, buildEchartsTheme('light'))
+  registerModules([
+    CanvasRenderer,
+    LineChart,
+    ScatterChart,
+    BarChart,
+    GaugeChart,
+    CustomChart,
+    GridComponent,
+    LegacyGridContainLabel,
+    TooltipComponent,
+    AxisPointerComponent,
+    LegendComponent,
+    MarkAreaComponent,
+    MarkLineComponent,
+    MarkPointComponent,
+    // The toolbox installs select dataZoom for box zoom.
+    ToolboxComponent,
+  ])
+  registerTheme(F1_THEME, buildEchartsTheme('dark'))
+  registerTheme(F1_LIGHT_THEME, buildEchartsTheme('light'))
   registered = true
 }
 

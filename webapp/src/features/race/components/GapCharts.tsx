@@ -5,7 +5,7 @@
 // instead of two near-identical line charts side by side.
 
 import { useMemo } from 'react'
-import ReactECharts from 'echarts-for-react'
+import ReactECharts from '@/charts/ReactECharts'
 import { registerF1Theme, useChartTheme } from '@/charts/registerEcharts'
 import { F1_LIGHT_THEME } from '@/charts/echartsTheme'
 import { useFirstPaintAnimation } from '@/charts/useFirstPaintAnimation'
