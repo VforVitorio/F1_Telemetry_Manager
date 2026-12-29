@@ -33,6 +33,9 @@ class _ProviderResponse:
             b'data: {"choices":[{"delta":{"content":"after done"}}]}',
         ]
 
+    def close(self):
+        pass
+
 
 def _assert_requests(service, provider: str, timeout: float, case: str):
     label = f"{provider}/{case}"

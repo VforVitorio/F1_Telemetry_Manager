@@ -42,7 +42,7 @@ router = APIRouter(prefix="/comparison", tags=["comparison"])
         "qualifying telemetry)."
     ),
 )
-async def compare_drivers(
+def compare_drivers(
     year: int = Query(..., description="Season year (2023, 2024 or 2025)."),
     gp: str = Query(
         ...,

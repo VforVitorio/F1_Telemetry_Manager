@@ -37,8 +37,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from contextlib import aclosing
-from typing import Any, AsyncGenerator, Callable, Generator
+from typing import Any, AsyncGenerator
 
 from backend.core.config import ProviderConfigurationError, clamp_max_tokens
 from backend.core.public_errors import PROVIDER_ERROR, TOOL_ERROR
@@ -50,7 +51,7 @@ from backend.services.chatbot.llm_service import (
     normalize_json_floats,
     require_chat_provider,
     send_message,
-    stream_message,
+    stream_http_message,
     uses_chatgpt_plan,
 )
 from backend.services.chatbot.mcp_bridge import (
@@ -70,10 +71,7 @@ logger = logging.getLogger(__name__)
 # it to return a list without re-checking this invariant.
 _MAX_TOOLS_PER_TURN = 1
 
-# Sentinel returned by ``next(iterator, default)`` in ``_bridge_sync_stream``
-# once the wrapped generator is exhausted — distinct from any real chunk value
-# (including an empty string), so it can never be mistaken for streamed text.
-_SYNC_STREAM_DONE = object()
+_PLAN_STREAM_DONE = object()
 
 _EMPTY_TOOL_SUMMARY = "No data returned."
 _TOOL_RESULT_SUMMARIES = {
@@ -225,7 +223,7 @@ async def stream_response(
     tool_call = _first_tool_call(assistant_msg)
 
     if tool_call is None:
-        async for event in _stream_plain_response(
+        events = _stream_plain_response(
             assistant_msg,
             request_id,
             first_response,
@@ -234,11 +232,13 @@ async def stream_response(
             temperature=temperature,
             max_tokens=max_tokens,
             stream_tokens=stream_tokens,
-        ):
-            yield event
+        )
+        async with aclosing(events):
+            async for event in events:
+                yield event
         return
 
-    async for event in _stream_tool_response(
+    events = _stream_tool_response(
         tool_call=tool_call,
         request_id=request_id,
         base_messages=base_messages,
@@ -246,8 +246,10 @@ async def stream_response(
         temperature=temperature,
         max_tokens=max_tokens,
         stream_tokens=stream_tokens,
-    ):
-        yield event
+    )
+    async with aclosing(events):
+        async for event in events:
+            yield event
 
 
 async def get_response(
@@ -387,8 +389,8 @@ async def _stream_plan_turn(
         if stream_tokens:
             iterator = turn.stream(instructions, items)
             while True:
-                event = await asyncio.to_thread(next, iterator, _SYNC_STREAM_DONE)
-                if event is _SYNC_STREAM_DONE:
+                event = await asyncio.to_thread(next, iterator, _PLAN_STREAM_DONE)
+                if event is _PLAN_STREAM_DONE:
                     break
                 if isinstance(event, str):
                     yield ("token", {"token": event})
@@ -435,10 +437,12 @@ async def _stream_plain_response(
     yield ("stage", {"stage": "composing_response"})
 
     if stream_tokens:
-        async for event in _stream_plain_deltas(
+        events = _stream_plain_deltas(
             base_messages, model, temperature, max_tokens, fallback_text=text
-        ):
-            yield event
+        )
+        async with aclosing(events):
+            async for event in events:
+                yield event
         return
 
     yield ("token", {"token": text})
@@ -504,14 +508,16 @@ async def _stream_tool_response(
     )
 
     if stream_tokens:
-        async for event in _stream_summary_deltas(
+        events = _stream_summary_deltas(
             summary_messages,
             model,
             temperature,
             max_tokens,
             fallback_text,
-        ):
-            yield event
+        )
+        async with aclosing(events):
+            async for event in events:
+                yield event
         return
 
     summary_response = await _safe_send(
@@ -545,16 +551,12 @@ async def _stream_summary_deltas(
     """
     collected = ""
     try:
-        async for delta in _bridge_sync_stream(
-            lambda: stream_message(
-                messages=summary_messages,
-                model=model,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
-        ):
-            collected += delta
-            yield ("token", {"token": delta})
+        async with aclosing(
+            stream_http_message(summary_messages, model, temperature, max_tokens)
+        ) as deltas:
+            async for delta in deltas:
+                collected += delta
+                yield ("token", {"token": delta})
     except Exception as exc:
         logger.error("Token streaming failed for the summary call (%s)", type(exc).__name__)
         if not collected:
@@ -599,16 +601,10 @@ async def _stream_plain_deltas(
     """
     collected = ""
     try:
-        async for delta in _bridge_sync_stream(
-            lambda: stream_message(
-                messages=messages,
-                model=model,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
-        ):
-            collected += delta
-            yield ("token", {"token": delta})
+        async with aclosing(stream_http_message(messages, model, temperature, max_tokens)) as deltas:
+            async for delta in deltas:
+                collected += delta
+                yield ("token", {"token": delta})
     except Exception as exc:
         logger.error("Token streaming failed for the plain reply (%s)", type(exc).__name__)
         if not collected:
@@ -692,27 +688,6 @@ async def _safe_send(
         return {"_llm_error": PROVIDER_ERROR}
 
 
-async def _bridge_sync_stream(
-    make_generator: Callable[[], Generator[str, None, None]],
-) -> AsyncGenerator[str, None]:
-    """Turn a blocking text generator into an async one without stalling the loop.
-
-    ``stream_message`` is a plain ``requests``-based generator — there is no
-    async provider client — so every ``next()`` call blocks on network I/O
-    while it waits for the next chunk. Running each ``next()`` through
-    ``asyncio.to_thread`` keeps that wait off the event loop, the same
-    reasoning ``_safe_send`` already applies to the non-streaming call, so
-    concurrent SSE streams (the sim, other chat turns) stay responsive
-    while this one is mid-response.
-    """
-    iterator = iter(make_generator())
-    while True:
-        chunk = await asyncio.to_thread(next, iterator, _SYNC_STREAM_DONE)
-        if chunk is _SYNC_STREAM_DONE:
-            return
-        yield chunk
-
-
 def _extract_message(response: dict[str, Any]) -> dict[str, Any]:
     """Return ``choices[0].message`` or an empty dict if the shape is wrong."""
     choices = response.get("choices") or []
@@ -743,8 +718,6 @@ def _strip_leaked_tool_call(text: str) -> str:
     line.  Surrounding whitespace is collapsed so the user never sees
     a blank gap where the leak was.
     """
-    import re
-
     pattern = re.compile(
         r"to=functions\.[A-Za-z0-9_]+\s*[^\n{]*\n?\s*\{.*?\}\s*",
         re.DOTALL,

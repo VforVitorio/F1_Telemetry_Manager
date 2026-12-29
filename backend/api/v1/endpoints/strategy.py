@@ -588,8 +588,6 @@ def get_lap_state(
     consumer, check the field against both producers rather than assuming
     parity.
     """
-    from fastapi import HTTPException as _HTTPExc
-
     def _lap_row(frame: Optional[pd.DataFrame]):
         """The driver's row for this lap in *frame*, or None when unavailable."""
         if frame is None:
@@ -615,9 +613,9 @@ def get_lap_state(
             raw_fallback = True
 
     if gp_df is None:
-        raise _HTTPExc(503, detail=f"No data source for {gp} {year}")
+        raise HTTPException(503, detail=f"No data source for {gp} {year}")
     if row is None or row.empty:
-        raise _HTTPExc(404, detail=f"No data for {driver} lap {lap} at {gp}")
+        raise HTTPException(404, detail=f"No data for {driver} lap {lap} at {gp}")
 
     total_laps, scheduled_laps = _race_distance(race_dir, gp_df)
     gp_df = _observed_laps(gp_df, lap, year)
