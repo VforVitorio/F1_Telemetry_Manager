@@ -1,3 +1,4 @@
+import json
 import logging
 from concurrent.futures import Future
 from functools import wraps
@@ -370,10 +371,8 @@ def get_race_data(
 
     # Sanitize for JSON: NaN/inf → null via pandas .to_json() which handles
     # numpy NaN natively (unlike .to_dict() + json.dumps which chokes on NaN)
-    import json as _json
-
     subset = subset.replace([np.inf, -np.inf], np.nan)
-    records = _json.loads(subset.to_json(orient="records"))
+    records = json.loads(subset.to_json(orient="records"))
 
     return {
         "race_data": records,
