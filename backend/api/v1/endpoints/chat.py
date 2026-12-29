@@ -9,7 +9,7 @@ import json
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 
 from backend.core.config import STRATEGY_PROVIDER_GUIDANCE, ProviderConfigurationError, clamp_max_tokens
 from backend.core.public_errors import INTERNAL_ERROR, PROVIDER_ERROR
@@ -248,6 +248,7 @@ def chat_status(request_id: str):
 )
 async def tool_message(
     request: ToolMessageRequest,
+    response: Response,
     x_request_id: str | None = Header(default=None, alias="X-Request-Id"),
 ):
     """Tool-aware chat — non-streaming JSON variant.
@@ -273,6 +274,8 @@ async def tool_message(
         if result.get("error"):
             logger.error("Tool chat provider failed")
             raise HTTPException(status_code=503, detail=PROVIDER_ERROR)
+        if result.get("fallback"):
+            response.headers["X-StratLab-Fallback"] = "1"
         return ToolMessageResponse(
             response=result.get("response") or "No response from LLM.",
             llm_model=result.get("llm_model"),
@@ -285,6 +288,7 @@ async def tool_message(
         raise
     except Exception as exc:
         logger.error("Tool chat request failed (%s)", type(exc).__name__)
+        response.headers["X-StratLab-Fallback"] = "1"
         return ToolMessageResponse(response=PROVIDER_ERROR)
     finally:
         clear_stage(request_id)

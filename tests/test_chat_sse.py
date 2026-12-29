@@ -118,6 +118,23 @@ def test_live_plain_stream_matches_recorded_grammar(fake_openai, chat_app_client
     assert fake_openai.requests[0]["max_tokens"] == 256
 
 
+def test_plain_fallback_is_identifiable_without_changing_chat_text(
+    fake_openai, chat_app_client, monkeypatch
+):
+    monkeypatch.setattr(chat_engine, "list_openai_tools", _no_tools)
+    for reply in ("   ", "Report body"):
+        fake_openai.push_text(reply)
+        response = chat_app_client.post(BUFFERED, json={"text": "Summarize"})
+        assert response.status_code == 200
+        if reply.strip():
+            assert response.json()["response"] == reply
+            assert "X-StratLab-Fallback" not in response.headers
+        else:
+            assert "No response from the language model" in response.json()["response"]
+            assert response.headers["X-StratLab-Fallback"] == "1"
+    assert fake_openai.traffic == [COMPLETION_REQUEST, COMPLETION_REQUEST]
+
+
 def test_buffered_tool_list_keeps_evidence_and_summary(fake_openai, chat_app_client, monkeypatch):
     monkeypatch.setattr(chat_engine, "list_openai_tools", _one_tool)
     dispatch = AsyncMock(return_value=[{"lap": 1, "delta": float("nan")}, {"lap": 2}])

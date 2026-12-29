@@ -237,13 +237,12 @@ it('keeps the streamed summary in chat and sends structured evidence with the pi
   ])
 })
 
-it.each(['', 'Metrics returned.'])('does not save a missing report: %s', async (response) => {
-  const fetch = vi
-    .fn()
-    .mockResolvedValueOnce(Response.json(status))
-    .mockResolvedValueOnce(
-      Response.json({ response, tool_result: { summary: 'Metrics returned.' } }),
-    )
+it.each([
+  Response.json({ response: '' }),
+  Response.json({ response: 'Metrics returned.', tool_result: { summary: 'Metrics returned.' } }),
+  Response.json({ response: 'No model output' }, { headers: { 'X-StratLab-Fallback': '1' } }),
+])('does not save a missing report #%#', async (response) => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json(status)).mockResolvedValueOnce(response)
   vi.stubGlobal('fetch', fetch)
   renderReports()
   fireEvent.click(screen.getByRole('button', { name: 'Generate report' }))
