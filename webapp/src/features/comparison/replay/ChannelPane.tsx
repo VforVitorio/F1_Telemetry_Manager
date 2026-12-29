@@ -12,8 +12,8 @@
 // (spec: "false while playing → overlays drive, hover suppressed").
 
 import { useCallback, useRef, useState } from 'react'
-import ReactECharts from 'echarts-for-react'
-import * as echarts from 'echarts'
+import ReactECharts from '@/charts/ReactECharts'
+import { connect } from 'echarts/core'
 import type { ECharts, EChartsOption } from 'echarts'
 import { registerF1Theme, useChartTheme } from '@/charts/registerEcharts'
 import { useFirstPaintAnimation } from '@/charts/useFirstPaintAnimation'
@@ -66,7 +66,7 @@ export function ChannelPane({ label, unit, option, model, clock, status }: Chann
   const handleChartReady = useCallback((instance: ECharts) => {
     chartRef.current = instance
     instance.group = CROSSHAIR_GROUP
-    echarts.connect(CROSSHAIR_GROUP)
+    connect(CROSSHAIR_GROUP)
     setReady(true)
   }, [])
 

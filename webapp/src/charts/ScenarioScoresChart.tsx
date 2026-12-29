@@ -16,7 +16,7 @@
 // where position, not length, carries the value.
 
 import { useMemo } from 'react'
-import ReactECharts from 'echarts-for-react'
+import ReactECharts from './ReactECharts'
 import type {
   CustomSeriesOption,
   CustomSeriesRenderItem,

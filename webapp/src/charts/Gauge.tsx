@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import ReactECharts from 'echarts-for-react'
+import ReactECharts from './ReactECharts'
 import type { EChartsOption } from 'echarts'
 import { registerF1Theme, useChartTheme } from './registerEcharts'
 import { F1_LIGHT_THEME } from './echartsTheme'

@@ -5,7 +5,7 @@
 // dispatcher) is an implementation detail behind it.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import ReactECharts from 'echarts-for-react'
+import ReactECharts from '@/charts/ReactECharts'
 import type { EChartsOption } from 'echarts'
 import { ChartCard } from '@/components/ChartCard'
 import { Skeleton } from '@/components/Skeleton'

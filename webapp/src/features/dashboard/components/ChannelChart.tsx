@@ -11,14 +11,14 @@
 // scrubbing any one chart shows every driver's value at that distance.
 
 import { memo, useContext, useMemo } from 'react'
-import ReactECharts from 'echarts-for-react'
+import ReactECharts from '@/charts/ReactECharts'
 import type {
   DefaultLabelFormatterCallbackParams,
   EChartsOption,
   LineSeriesOption,
   TooltipComponentFormatterCallbackParams,
 } from 'echarts'
-import * as echarts from 'echarts'
+import { connect } from 'echarts/core'
 import { registerF1Theme, useChartTheme } from '@/charts/registerEcharts'
 import { useFirstPaintAnimation } from '@/charts/useFirstPaintAnimation'
 import { F1_LIGHT_THEME } from '@/charts/echartsTheme'
@@ -330,7 +330,7 @@ function SyncedLineChart({
         notMerge
         onChartReady={(instance) => {
           instance.group = CROSSHAIR_GROUP
-          echarts.connect(CROSSHAIR_GROUP)
+          connect(CROSSHAIR_GROUP)
         }}
       />
     </div>

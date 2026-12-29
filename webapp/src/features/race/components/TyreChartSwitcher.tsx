@@ -5,7 +5,7 @@
 // stay unbuilt until picked, same lazy-render Radix already gives TabsContent.
 
 import { useContext, useMemo } from 'react'
-import ReactECharts from 'echarts-for-react'
+import ReactECharts from '@/charts/ReactECharts'
 import { ChartCard, ChartMaximizedContext } from '@/components/ChartCard'
 import { Button } from '@/components/Button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/Tabs'

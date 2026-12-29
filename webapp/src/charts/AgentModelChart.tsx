@@ -15,7 +15,7 @@
 // docstring for why that snaps an in-flight entrance sweep.
 
 import { useMemo } from 'react'
-import ReactECharts from 'echarts-for-react'
+import ReactECharts from './ReactECharts'
 import type { EChartsOption, LineSeriesOption, ScatterSeriesOption } from 'echarts'
 import { registerF1Theme, useChartTheme } from '@/charts/registerEcharts'
 import { useFirstPaintAnimation } from '@/charts/useFirstPaintAnimation'
