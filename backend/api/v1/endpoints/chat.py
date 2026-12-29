@@ -8,13 +8,19 @@ Provides endpoints for health checks, sending messages, and streaming responses.
 import json
 import logging
 import uuid
+from collections.abc import AsyncGenerator, Mapping
+from contextlib import aclosing
 
+from anyio import CancelScope, create_task_group
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import StreamingResponse
+from starlette.concurrency import iterate_in_threadpool
+from starlette.types import Receive, Scope, Send
 
 from backend.core.config import STRATEGY_PROVIDER_GUIDANCE, ProviderConfigurationError, clamp_max_tokens
 from backend.core.public_errors import INTERNAL_ERROR, PROVIDER_ERROR
 from backend.core.rate_limit import rate_limit
-from fastapi.responses import StreamingResponse
 
 from backend.services.chatbot import chat_engine
 from backend.services.chatbot.llm_service import (
@@ -22,7 +28,9 @@ from backend.services.chatbot.llm_service import (
     get_available_models,
     normalize_json_floats,
     send_message as lm_send_message,
-    stream_message as lm_stream_message,
+    stream_http_message as lm_stream_message,
+    stream_message as lm_stream_plan_message,
+    uses_chatgpt_plan,
     build_messages,
     LLMServiceError,
 )
@@ -43,7 +51,7 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 
 
 @router.get("/health", response_model=HealthResponse)
-async def health_check():
+def health_check():
     """
     Check if LM Studio is accessible and healthy.
 
@@ -59,7 +67,7 @@ async def health_check():
 
 
 @router.get("/models")
-async def get_models():
+def get_models():
     """
     Get list of available models from LM Studio.
 
@@ -84,7 +92,7 @@ async def get_models():
     response_model=ChatResponse,
     dependencies=[Depends(rate_limit("chat-message", capacity=10, per_minute=20))],
 )
-async def send_chat_message(request: ChatRequest):
+def send_chat_message(request: ChatRequest):
     """
     Send a message to LM Studio and get the complete response (non-streaming).
 
@@ -168,10 +176,44 @@ async def send_chat_message(request: ChatRequest):
         raise HTTPException(status_code=500, detail=INTERNAL_ERROR) from exc
 
 
+class _DisconnectAwareStreamingResponse(StreamingResponse):
+    """Watch for disconnects even while there is no response text to send."""
+
+    def __init__(
+        self,
+        chunks: AsyncGenerator[str, None],
+        *,
+        media_type: str,
+        headers: Mapping[str, str] | None = None,
+    ):
+        super().__init__(chunks, media_type=media_type, headers=headers)
+        self._chunks = chunks
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            async with create_task_group() as tasks:
+
+                async def cancel_on_disconnect() -> None:
+                    await self.listen_for_disconnect(receive)
+                    tasks.cancel_scope.cancel()
+
+                tasks.start_soon(cancel_on_disconnect)
+                try:
+                    await self.stream_response(send)
+                except OSError:
+                    # The client may close the socket before the disconnect event arrives.
+                    pass
+                finally:
+                    tasks.cancel_scope.cancel()
+        finally:
+            with CancelScope(shield=True):
+                await self._chunks.aclose()
+
+
 @router.post(
     "/stream", dependencies=[Depends(rate_limit("chat-stream", capacity=10, per_minute=20))]
 )
-async def stream_chat_message(request: ChatRequest):
+def stream_chat_message(request: ChatRequest):
     """
     Send a message to LM Studio and stream the response.
 
@@ -190,16 +232,26 @@ async def stream_chat_message(request: ChatRequest):
             context=request.context,
         )
 
-        # Create a generator that yields chunks
-        def generate():
+        async def generate() -> AsyncGenerator[str, None]:
             try:
-                for chunk in lm_stream_message(
-                    messages=messages,
-                    model=request.model,
-                    temperature=request.temperature,
-                    max_tokens=clamp_max_tokens(request.max_tokens),
-                ):
-                    yield chunk
+                max_tokens = clamp_max_tokens(request.max_tokens)
+                if uses_chatgpt_plan():
+                    chunks = lm_stream_plan_message(
+                        messages, request.model, request.temperature, max_tokens
+                    )
+                    try:
+                        async for chunk in iterate_in_threadpool(chunks):
+                            yield chunk
+                    finally:
+                        with CancelScope(shield=True):
+                            await run_in_threadpool(chunks.close)
+                else:
+                    stream = lm_stream_message(
+                        messages, request.model, request.temperature, max_tokens
+                    )
+                    async with aclosing(stream):
+                        async for chunk in stream:
+                            yield chunk
             except ProviderConfigurationError:
                 yield f"\n\nError: {STRATEGY_PROVIDER_GUIDANCE}"
             except LLMServiceError as exc:
@@ -209,7 +261,7 @@ async def stream_chat_message(request: ChatRequest):
                 logger.error("Chat stream failed (%s)", type(exc).__name__)
                 yield f"\n\nError: {INTERNAL_ERROR}"
 
-        return StreamingResponse(generate(), media_type="text/plain")
+        return _DisconnectAwareStreamingResponse(generate(), media_type="text/plain")
 
     except Exception as exc:
         logger.error("Chat stream initialization failed (%s)", type(exc).__name__)
@@ -313,9 +365,9 @@ async def tool_message_stream(
     """
     request_id = x_request_id or str(uuid.uuid4())
 
-    async def event_stream():
+    async def event_stream() -> AsyncGenerator[str, None]:
         try:
-            async for event_name, payload in chat_engine.stream_response(
+            events = chat_engine.stream_response(
                 text=request.text,
                 request_id=request_id,
                 image=request.image,
@@ -325,8 +377,10 @@ async def tool_message_stream(
                 temperature=request.temperature,
                 max_tokens=request.max_tokens,
                 stream_tokens=request.stream_tokens,
-            ):
-                yield _sse(event_name, payload)
+            )
+            async with aclosing(events):
+                async for event_name, payload in events:
+                    yield _sse(event_name, payload)
         except ProviderConfigurationError:
             message = STRATEGY_PROVIDER_GUIDANCE
             yield _sse("token", {"token": message})
@@ -338,7 +392,7 @@ async def tool_message_stream(
         finally:
             clear_stage(request_id)
 
-    return StreamingResponse(
+    return _DisconnectAwareStreamingResponse(
         event_stream(),
         media_type="text/event-stream",
         headers={

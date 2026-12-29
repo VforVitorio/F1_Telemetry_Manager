@@ -2,7 +2,7 @@
 Tool Schemas — Pydantic v2 models for MCP tool calling in the chat pipeline.
 
 Defines the data contracts for:
-- Tool call extraction (what tool + what params the user is asking for)
+- Tool names, display types and the chat allowlist
 - Tool result data (structured output from an agent, ready for frontend rendering)
 - Tool-aware chat response (extends ChatResponse with optional tool_result)
 """
@@ -130,60 +130,6 @@ def is_tool_allowed(name: str) -> bool:
     hallucination) and MUTATING tools return False.
     """
     return name in CHAT_ALLOWED_TOOLS
-
-
-# ---------------------------------------------------------------------------
-# Tool call extraction (backend internal)
-# ---------------------------------------------------------------------------
-
-class ToolCallParams(BaseModel):
-    """Parameters extracted from the user message for a tool invocation."""
-
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-    gp: Optional[str] = Field(None, description="Grand Prix name (e.g. 'Bahrain', 'Jeddah').")
-    driver: Optional[str] = Field(None, description="3-letter driver code (e.g. 'VER', 'HAM').")
-    driver2: Optional[str] = Field(None, description="Second driver code for comparison tools.")
-    lap: Optional[int] = Field(None, ge=1, description="Lap number to analyse.")
-    year: int = Field(2025, ge=2023, le=2025, description="Season year.")
-    risk_tolerance: float = Field(0.5, ge=0.0, le=1.0, description="Risk tolerance for the orchestrator.")
-    question: Optional[str] = Field(None, description="Free-text question for RAG / regulations lookup.")
-
-
-class ToolCall(BaseModel):
-    """Result of the parameter extraction step — which tool to invoke and with what."""
-
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-    tool: ToolName
-    params: ToolCallParams
-    confidence: float = Field(
-        0.0, ge=0.0, le=1.0,
-        description="How confident the extractor is that it parsed the right tool + params.",
-    )
-
-    @property
-    def has_required_location(self) -> bool:
-        """True when the minimum params for a lap-state-based tool are present."""
-        return all([self.params.gp, self.params.driver, self.params.lap])
-
-    @property
-    def is_rag_query(self) -> bool:
-        """True when the tool only needs a free-text question (no lap state)."""
-        return self.tool == ToolName.QUERY_REGULATIONS
-
-    @property
-    def is_listing_tool(self) -> bool:
-        """True for helper tools that list GPs / drivers / lap ranges."""
-        return self.tool in {ToolName.LIST_GPS, ToolName.LIST_DRIVERS, ToolName.GET_LAP_RANGE}
-
-    @property
-    def is_telemetry_tool(self) -> bool:
-        """True for Phase 2 telemetry tools that may not need a lap number."""
-        return self.tool in {
-            ToolName.GET_LAP_TIMES, ToolName.GET_RACE_DATA,
-            ToolName.COMPARE_DRIVERS, ToolName.GET_TELEMETRY,
-        }
 
 
 # ---------------------------------------------------------------------------

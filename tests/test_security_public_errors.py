@@ -151,8 +151,17 @@ def test_provider_transport_diagnostics(exception, path, chat_app_client, monkey
     def fail(*args, **kwargs):
         raise exception(MARKER)
 
+    async def fail_async(*args, **kwargs):
+        error = (
+            llm_service.httpx.ConnectError
+            if exception is llm_service.requests.exceptions.ConnectionError
+            else llm_service.httpx.ReadTimeout
+        )
+        raise error(MARKER)
+
     monkeypatch.setattr(llm_service.requests, "post", fail)
     monkeypatch.setattr(llm_service.requests, "get", fail)
+    monkeypatch.setattr(llm_service.httpx.AsyncClient, "send", fail_async)
     if path in ("health", "models"):
         response = chat_app_client.get(f"/api/v1/chat/{path}")
     else:
@@ -160,7 +169,11 @@ def test_provider_transport_diagnostics(exception, path, chat_app_client, monkey
     assert response.status_code == (200 if path in ("stream", "health") else 503)
     assert MARKER.split()[0] not in response.text
     assert MARKER not in caplog.text
-    assert exception.__name__ in caplog.text
+    expected_error = {
+        llm_service.requests.exceptions.ConnectionError: "ConnectError",
+        llm_service.requests.exceptions.Timeout: "ReadTimeout",
+    }
+    assert (expected_error[exception] if path == "stream" else exception.__name__) in caplog.text
 
 
 @pytest.mark.parametrize(

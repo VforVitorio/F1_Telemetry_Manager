@@ -19,7 +19,7 @@ From the telemetry submodule directory:
 
 ```bash
 uv sync --frozen --extra dev
-uv run python backend/verify_dependencies.py
+uv run python scripts/verify_dependencies.py
 uv run uvicorn backend.main:app --reload --port 8000
 ```
 
@@ -68,7 +68,7 @@ The full backend runtime can be checked with:
 
 ```bash
 uv sync --frozen --no-dev
-uv run python backend/verify_dependencies.py
+uv run python scripts/verify_dependencies.py
 ```
 
 Strategy and simulation endpoints require the parent repository's data and

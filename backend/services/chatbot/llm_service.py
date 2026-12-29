@@ -13,10 +13,13 @@ import json
 import logging
 import math
 import os
+from collections.abc import AsyncGenerator
 from contextlib import closing
 from typing import Any, Callable, Dict, Generator, List, Optional
 
+import httpx
 import requests
+from anyio import CancelScope
 
 from backend.core.config import (
     STRATEGY_PROVIDER_GUIDANCE,
@@ -330,6 +333,65 @@ def send_message(
         raise LLMServiceError(PROVIDER_ERROR) from exc
 
 
+def _stream_payload(
+    messages: list[dict], model: str | None, temperature: float, max_tokens: int
+) -> dict[str, Any]:
+    payload = {
+        "messages": messages,
+        "temperature": temperature,
+        "max_completion_tokens" if _is_openai else "max_tokens": max_tokens,
+        "stream": True,
+    }
+    if resolved_model := _default_model(model):
+        payload["model"] = resolved_model
+    return payload
+
+
+def _stream_delta(data: str) -> str:
+    try:
+        event = json.loads(data)
+    except json.JSONDecodeError:
+        return ""
+    if "choices" in event and len(event["choices"]) > 0:
+        return event["choices"][0].get("delta", {}).get("content", "")
+    return ""
+
+
+async def stream_http_message(
+    messages: list[dict],
+    model: str | None = None,
+    temperature: float = 0.7,
+    max_tokens: int = 1000,
+) -> AsyncGenerator[str, None]:
+    """Stream plain text from the HTTP provider with cancellable reads."""
+    require_chat_provider()
+    assert COMPLETIONS_URL is not None
+    payload = _stream_payload(messages, model, temperature, max_tokens)
+    client = httpx.AsyncClient(timeout=DEFAULT_TIMEOUT, follow_redirects=True, max_redirects=30)
+    try:
+        async with client.stream(
+            "POST", COMPLETIONS_URL, headers=_headers(), json=payload
+        ) as response:
+            if response.status_code != 200:
+                logger.error("Provider stream returned HTTP %s", response.status_code)
+                raise LLMServiceError(PROVIDER_ERROR)
+            response.encoding = "utf-8"
+            async for line in response.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                data = line[6:]
+                if data.strip() == "[DONE]":
+                    break
+                if content := _stream_delta(data):
+                    yield content
+    except Exception as exc:
+        _log_provider_failure("stream request", exc)
+        raise LLMServiceError(PROVIDER_ERROR) from exc
+    finally:
+        with CancelScope(shield=True):
+            await client.aclose()
+
+
 def stream_message(
     messages: List[Dict[str, Any]],
     model: Optional[str] = None,
@@ -363,23 +425,17 @@ def stream_message(
                     yield event
         return
     try:
-        resolved_model = _default_model(model)
-
-        payload = {
-            "messages": messages,
-            "temperature": temperature,
-            "max_completion_tokens" if _is_openai else "max_tokens": max_tokens,
-            "stream": True,
-        }
-
-        if resolved_model:
-            payload["model"] = resolved_model
+        payload = _stream_payload(messages, model, temperature, max_tokens)
 
         response = requests.post(
             COMPLETIONS_URL, headers=_headers(), json=payload, stream=True, timeout=DEFAULT_TIMEOUT
         )
 
-        if response.status_code == 200:
+        with closing(response):
+            if response.status_code != 200:
+                logger.error("Provider stream returned HTTP %s", response.status_code)
+                raise LLMServiceError(PROVIDER_ERROR)
+
             for line in response.iter_lines():
                 if line:
                     line_str = line.decode("utf-8")
@@ -391,21 +447,8 @@ def stream_message(
                         if data_str.strip() == "[DONE]":
                             break
 
-                        try:
-                            data = json.loads(data_str)
-
-                            # Extract content from delta
-                            if "choices" in data and len(data["choices"]) > 0:
-                                delta = data["choices"][0].get("delta", {})
-                                content = delta.get("content", "")
-                                if content:
-                                    yield content
-                        except json.JSONDecodeError:
-                            continue
-        else:
-            logger.error("Provider stream returned HTTP %s", response.status_code)
-            raise LLMServiceError(PROVIDER_ERROR)
-
+                        if content := _stream_delta(data_str):
+                            yield content
     except requests.exceptions.ConnectionError as exc:
         _log_provider_failure("stream connection", exc)
         raise LLMServiceError("Cannot connect to LM Studio")

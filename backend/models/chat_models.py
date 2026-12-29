@@ -24,12 +24,6 @@ _ALLOWED_ROLES = {"user", "assistant", "system", "tool"}
 _ALLOWED_CONTEXT_KEYS = {"year", "grand_prix", "session", "drivers"}
 
 
-class ChatMessage(BaseModel):
-    """Single chat message."""
-    role: str
-    content: str
-
-
 class ChatRequest(BaseModel):
     """Request model for chat messages."""
     text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
@@ -99,11 +93,3 @@ class HealthResponse(BaseModel):
     lm_studio_reachable: bool
     message: str
     models_available: Optional[int] = None
-
-
-class QueryResponse(BaseModel):
-    """Response model for routed queries."""
-    type: str  # Query type (BASIC_QUERY, TECHNICAL_QUERY, etc.)
-    handler: str  # Handler class name
-    response: str  # The actual response content
-    metadata: Dict[str, Any]  # Additional metadata (processing time, tokens, etc.)
