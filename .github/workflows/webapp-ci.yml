@@ -75,3 +75,23 @@ jobs:
       - name: Build webapp container
         if: steps.changes.outputs.webapp == 'true'
         run: docker build --tag f1-telemetry-webapp:ci .
+
+      - name: Verify visual baselines
+        id: visual
+        if: steps.changes.outputs.webapp == 'true'
+        run: |
+          # Playwright runs as root in Docker. A fresh directory avoids stale or root-owned results.
+          output_dir="$(mktemp -d "$PWD/node_modules/telemetry-visual.XXXXXX")"
+          printf 'output_dir=%s\n' "$output_dir" >> "$GITHUB_OUTPUT"
+          bun run test:visual --output "$output_dir"
+
+      - name: Upload visual failure images
+        if: failure() && steps.visual.outcome == 'failure' && steps.visual.outputs.output_dir != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: webapp-visual-failure-${{ github.run_attempt }}
+          if-no-files-found: ignore
+          path: |
+            ${{ steps.visual.outputs.output_dir }}/artifacts/**/*-expected.png
+            ${{ steps.visual.outputs.output_dir }}/artifacts/**/*-actual.png
+            ${{ steps.visual.outputs.output_dir }}/artifacts/**/*-diff.png

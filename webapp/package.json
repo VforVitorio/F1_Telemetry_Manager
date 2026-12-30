@@ -13,6 +13,7 @@
     "test": "vitest run",
     "test:bun": "bun --no-env-file --no-install ./node_modules/vitest/vitest.mjs run --pool=threads --maxWorkers=4 --isolate",
     "test:watch": "vitest",
+    "test:visual": "node visual/shared/docker.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "gen:api": "node scripts/generate-api.mjs",
@@ -51,6 +52,7 @@
     "zustand": "^5.0.14"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.1",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
