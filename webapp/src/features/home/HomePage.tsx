@@ -16,21 +16,29 @@ import { prewarmTelemetry } from '@/features/dashboard/queries'
 import { RecentSessions } from './components/RecentSessions'
 import { SessionLauncher } from './components/SessionLauncher'
 import { SurfaceCards } from './components/SurfaceCards'
+import { readSessionSetup, saveSessionSetup, useCatalogSelection } from './sessionSetup'
 
 export function HomePage() {
-  const [selection, setSelection] = useState<DashboardSearch>({ drivers: [] })
+  const [candidate, setCandidate] = useState(readSessionSetup)
+  const { selection, pendingDrivers, status } = useCatalogSelection(candidate)
 
-  /** Apply a launcher patch (cascading reset via `applySelectionPatch`) and
-   *  warm the FastF1 session cache the moment a session is picked — mirrors
-   *  DashboardPage's `handleChange`, minus the URL navigate: Home's selection
-   *  never lives in the address bar, so there's nothing to push to it. */
+  /** Warm only when an explicit Home action changes the complete session. */
+  function chooseSelection(next: DashboardSearch) {
+    setCandidate(next)
+    const { year, gp, session } = next
+    if (year == null || !gp || !session) return
+    if (year === selection.year && gp === selection.gp && session === selection.session) return
+    prewarmTelemetry(year, gp, session)
+  }
+
   function handleChange(patch: Partial<DashboardSearch>) {
     const next = applySelectionPatch(selection, patch)
-    if (next === selection) return
-    if ('session' in patch && patch.session && selection.year != null && selection.gp) {
-      prewarmTelemetry(selection.year, selection.gp, patch.session)
-    }
-    setSelection(next)
+    if (next !== selection) chooseSelection(next)
+  }
+
+  function handleApplySetup(next: DashboardSearch) {
+    chooseSelection(next)
+    saveSessionSetup(next)
   }
 
   return (
@@ -53,7 +61,14 @@ export function HomePage() {
 
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
           <div className="xl:col-span-2">
-            <SessionLauncher value={selection} onChange={handleChange} />
+            <SessionLauncher
+              value={selection}
+              setupValue={candidate}
+              pendingDrivers={pendingDrivers}
+              catalogStatus={status}
+              onChange={handleChange}
+              onApplySetup={handleApplySetup}
+            />
           </div>
 
           <RecentSessions />
