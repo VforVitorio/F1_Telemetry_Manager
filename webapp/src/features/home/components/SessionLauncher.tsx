@@ -24,6 +24,8 @@ export interface SessionLauncherProps {
   setupValue: DashboardSearch
   pendingDrivers: boolean
   catalogStatus?: string
+  setupOpen: boolean
+  onSetupOpenChange: (open: boolean) => void
   onChange: (patch: Partial<DashboardSearch>) => void
   onApplySetup: (selection: DashboardSearch) => void
 }
@@ -118,10 +120,11 @@ export function SessionLauncher({
   setupValue,
   pendingDrivers,
   catalogStatus,
+  setupOpen,
+  onSetupOpenChange,
   onChange,
   onApplySetup,
 }: SessionLauncherProps) {
-  const [setupOpen, setSetupOpen] = useState(false)
   const guidanceId = useId()
   const catalogStatusId = useId()
   const strategyNoteId = useId()
@@ -144,12 +147,12 @@ export function SessionLauncher({
   }
 
   return (
-    <Card elevation="glow" className="flex flex-col gap-5 p-6">
+    <Card elevation="glow" className="flex flex-col gap-5 p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SectionHeader title="Launch a session" />
         <Modal
           open={setupOpen}
-          onOpenChange={setSetupOpen}
+          onOpenChange={onSetupOpenChange}
           trigger={
             <Button size="sm" variant="ghost">
               Set up session
@@ -161,10 +164,10 @@ export function SessionLauncher({
         >
           <SessionSetupForm
             initialValue={setupValue}
-            onCancel={() => setSetupOpen(false)}
+            onCancel={() => onSetupOpenChange(false)}
             onApply={(next) => {
               onApplySetup(next)
-              setSetupOpen(false)
+              onSetupOpenChange(false)
             }}
           />
         </Modal>

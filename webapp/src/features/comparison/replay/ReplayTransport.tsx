@@ -3,10 +3,16 @@ import { Keyboard, Pause, Play, Repeat, RotateCcw, Share2 } from 'lucide-react'
 import { Button } from '@/components/Button'
 import { Tooltip } from '@/components/Tooltip'
 import { cn } from '@/lib/cn'
-import { REPLAY_SPEEDS, type ReplaySpeed } from '../store'
 import { ReplayScrubber } from './ReplayScrubber'
 import { LiveGapReadout } from './LiveGapReadout'
-import type { ReplayClock, ReplayModel, ReplayStatus, TrackMode } from './types'
+import {
+  REPLAY_SPEEDS,
+  type ReplayClock,
+  type ReplaySpeed,
+  type ReplayStatus,
+  type ReplayTransportModel,
+  type TrackMode,
+} from './types'
 
 // The "ready" pulse (a one-shot glow that names the primary action) follows the
 // same hand-rolled-`@keyframes` + `.f1-anim` convention as Modal/Toast/Tooltip
@@ -73,7 +79,7 @@ const TRACK_MODE_OPTIONS: { value: TrackMode; label: string }[] = [
 ]
 
 export interface ReplayTransportProps {
-  model: ReplayModel
+  model: ReplayTransportModel
   clock: ReplayClock
   status: ReplayStatus
   speed: ReplaySpeed
@@ -190,7 +196,7 @@ function SegmentedControl<T extends string | number>({
 }
 
 /** `aria-valuetext` for the scrubber thumb — e.g. "34.2s of 70.3 — VER ahead 0.32s". */
-function buildAriaValueText(model: ReplayModel) {
+function buildAriaValueText(model: ReplayTransportModel) {
   return (t: number) => {
     const frame = model.frameAt(t)
     const leader = model.pilots[frame.leaderIndex]

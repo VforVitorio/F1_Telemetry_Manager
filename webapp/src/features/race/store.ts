@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { RaceRecord, RagResult } from '@/lib/api/race'
+import type { TyreChartKey } from './lib/tyreChartKeys'
 
 // Race Analysis UI state (Zustand). Holds ONLY view/layout preferences plus two
 // ephemeral, deliberately-NOT-persisted slices: the Regulations Q&A history
@@ -9,9 +10,7 @@ import type { RaceRecord, RagResult } from '@/lib/api/race'
 //
 // Only the four view-layout fields persist (like the Dashboard's chartLayout).
 
-/** The five tyre-degradation views the Tyres tab switches between. */
-export const TYRE_CHARTS = ['speed', 'fuelAdj', 'regVsAdj', 'rate', 'pct'] as const
-export type TyreChartKey = (typeof TYRE_CHARTS)[number]
+export { TYRE_CHARTS, type TyreChartKey } from './lib/tyreChartKeys'
 
 /** Column-group presets for the Dataset table (26 cols is too many at once). */
 export const DATASET_PRESETS = ['timing', 'tyres', 'speeds', 'gaps', 'weather', 'all'] as const

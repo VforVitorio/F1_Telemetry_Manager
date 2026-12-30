@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { useReplayTime } from './useReplayClock'
-import type { ReplayClock, ReplayModel, ReplayStatus } from './types'
+import type { ReplayClock, ReplayStatus, ReplayTransportModel } from './types'
 
 // Compact "who's ahead, by how much" readout. While the replay is running or
 // paused mid-lap, this tracks the live on-track leader and gap (`frameAt`);
@@ -16,7 +16,7 @@ const READOUT_HZ = 10
 const GAP_TIE_THRESHOLD_SECONDS = 0.01
 
 export interface LiveGapReadoutProps {
-  model: ReplayModel
+  model: ReplayTransportModel
   clock: ReplayClock
   status: ReplayStatus
 }
@@ -31,7 +31,11 @@ interface GapDisplay {
 /** Live leader + on-track gap mid-replay (or "level" within the tie
  *  threshold), or the frozen winner + final lap-time delta once `status` is
  *  'finished' — the finished delta is a real lap-time result, never a tie. */
-function resolveGapDisplay(model: ReplayModel, status: ReplayStatus, t: number): GapDisplay {
+function resolveGapDisplay(
+  model: ReplayTransportModel,
+  status: ReplayStatus,
+  t: number,
+): GapDisplay {
   if (status === 'finished') {
     const { winner } = model
     return {

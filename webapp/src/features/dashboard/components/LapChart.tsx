@@ -300,7 +300,7 @@ interface PickerSeries {
  *  because the handler itself is bound once, in `onChartReady`. */
 interface PickerRefValue {
   series: PickerSeries[]
-  onLapClick: (driver: string, lapNumber: number) => void
+  onLapClick?: (driver: string, lapNumber: number) => void
 }
 
 /** Minimal shape read off zrender's raw pointer events — the real event
@@ -391,7 +391,7 @@ function bindNearestPointClick(chart: ECharts, pickerRef: { current: PickerRefVa
 
     const { series, onLapClick } = pickerRef.current
     const nearest = findNearestPoint(chart, series, e.offsetX, e.offsetY)
-    if (nearest) onLapClick(nearest.driver, nearest.lapNumber)
+    if (nearest) onLapClick?.(nearest.driver, nearest.lapNumber)
   })
 }
 
@@ -409,12 +409,33 @@ export interface LapChartProps {
 
 /** Lap-time chart: one coloured-by-driver line per selected driver, with
  *  click-to-load (nearest-point picking) and a compound-aware tooltip. */
-export function LapChart({ laps, drivers, year, onLapClick, selectedLaps }: LapChartProps) {
+export function LapChart(props: LapChartProps) {
   const chartTheme = useChartTheme()
   // Fill the maximized overlay instead of the fixed 400px grid height, and fold
   // `maximized` into the chart key so it remounts at the new size (keeps the
   // nearest-point click picking + hover aligned — see ChartCard's context).
   const maximized = useContext(ChartMaximizedContext)
+  return <LapChartPlot {...props} chartTheme={chartTheme} height={maximized ? '100%' : 400} />
+}
+
+interface LapChartPlotProps extends Omit<LapChartProps, 'onLapClick'> {
+  onLapClick?: LapChartProps['onLapClick']
+  chartTheme: string
+  height: number | '100%'
+  animate?: boolean
+}
+
+/** Plot only, with the caller supplying data and display settings. */
+export function LapChartPlot({
+  laps,
+  drivers,
+  year,
+  onLapClick,
+  selectedLaps,
+  chartTheme,
+  height,
+  animate = true,
+}: LapChartPlotProps) {
   const { option, pickerSeries } = useMemo(() => {
     const byDriver = groupByDriver(laps)
     const seriesList = drivers
@@ -429,10 +450,13 @@ export function LapChart({ laps, drivers, year, onLapClick, selectedLaps }: LapC
       )
     const mode = chartTheme === F1_LIGHT_THEME ? 'light' : 'dark'
     return {
-      option: buildLapChartOption(seriesList, year, buildAxisNameStyle(mode)),
+      option: {
+        ...buildLapChartOption(seriesList, year, buildAxisNameStyle(mode)),
+        ...(animate ? {} : { animation: false }),
+      },
       pickerSeries: seriesList.map((series) => ({ driver: series.name, points: series.data })),
     }
-  }, [laps, drivers, year, selectedLaps, chartTheme])
+  }, [laps, drivers, year, selectedLaps, chartTheme, animate])
 
   // Animate the paint once, on the first render with data — the lap chart also
   // rebuilds when the auto-loaded fastest laps land (a second render right
@@ -453,15 +477,15 @@ export function LapChart({ laps, drivers, year, onLapClick, selectedLaps }: LapC
     <div
       role="img"
       aria-label="Lap times by lap, per driver"
-      className={maximized ? 'h-full' : undefined}
+      className={height === '100%' ? 'h-full' : undefined}
     >
       <ReactECharts
         theme={chartTheme}
-        key={`${chartTheme}-${maximized}`}
+        key={`${chartTheme}-${height}`}
         option={paintedOption}
-        style={{ height: maximized ? '100%' : 400 }}
+        style={{ height }}
         notMerge
-        onChartReady={handleChartReady}
+        onChartReady={onLapClick ? handleChartReady : undefined}
       />
     </div>
   )
