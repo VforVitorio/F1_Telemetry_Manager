@@ -15,7 +15,7 @@ import math
 import os
 from collections.abc import AsyncGenerator
 from contextlib import closing
-from typing import Any, Callable, Dict, Generator, List, Optional
+from typing import Any, Callable, Dict, Generator, List, Optional, cast
 
 import httpx
 import requests
@@ -162,7 +162,7 @@ def check_health() -> Dict[str, Any]:
         }
     try:
         provider = "OpenAI" if _is_openai else "LM Studio"
-        response = requests.get(MODELS_URL, headers=_headers(), timeout=5)
+        response = requests.get(cast(str, MODELS_URL), headers=_headers(), timeout=5)
 
         if response.status_code == 200:
             models = response.json()
@@ -210,7 +210,7 @@ def get_available_models() -> List[str]:
 
         return [PlanChatTurn.open().chat.model]
     try:
-        response = requests.get(MODELS_URL, headers=_headers(), timeout=5)
+        response = requests.get(cast(str, MODELS_URL), headers=_headers(), timeout=5)
 
         if response.status_code == 200:
             models_data = response.json()
@@ -278,7 +278,7 @@ def send_message(
         # OpenAI gpt-4.1+ / gpt-5+ use max_completion_tokens instead of max_tokens
         token_key = "max_completion_tokens" if _is_openai else "max_tokens"
 
-        payload = {
+        payload: dict[str, Any] = {
             "messages": messages,
             "temperature": temperature,
             token_key: max_tokens,
@@ -304,7 +304,7 @@ def send_message(
                 logger.debug("Message %d: role=%s, text_content=true", i, role)
 
         response = requests.post(
-            COMPLETIONS_URL, headers=_headers(), json=payload, timeout=DEFAULT_TIMEOUT
+            cast(str, COMPLETIONS_URL), headers=_headers(), json=payload, timeout=DEFAULT_TIMEOUT
         )
 
         if response.status_code == 200:
@@ -428,7 +428,11 @@ def stream_message(
         payload = _stream_payload(messages, model, temperature, max_tokens)
 
         response = requests.post(
-            COMPLETIONS_URL, headers=_headers(), json=payload, stream=True, timeout=DEFAULT_TIMEOUT
+            cast(str, COMPLETIONS_URL),
+            headers=_headers(),
+            json=payload,
+            stream=True,
+            timeout=DEFAULT_TIMEOUT,
         )
 
         with closing(response):
@@ -609,7 +613,7 @@ def build_messages(
     Returns:
         List of message dicts ready for LM Studio (with multimodal support)
     """
-    messages = []
+    messages: list[dict[str, Any]] = []
 
     # Add system prompt
     if not system_prompt:
