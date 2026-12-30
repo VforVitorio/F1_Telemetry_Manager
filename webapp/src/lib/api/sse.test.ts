@@ -45,12 +45,31 @@ describe('postStream', () => {
   })
 
   it.each([
-    { status: 429, statusText: 'Too Many Requests', subscribe: false },
-    { status: 500, statusText: 'Server Error', subscribe: true },
+    { status: 429, statusText: 'Too Many Requests', body: 'nope', subscribe: false },
+    {
+      status: 500,
+      statusText: 'Server Error',
+      body: '{"detail":[{"msg":"invalid"}]}',
+      subscribe: true,
+    },
+    { status: 503, statusText: 'Service Unavailable', body: '{"detail":"  "}', subscribe: true },
+    {
+      status: 503,
+      statusText: 'Service Unavailable',
+      body: '{"detail":"Configure a model provider to use chat."}',
+      detail: 'Configure a model provider to use chat.',
+      subscribe: true,
+    },
   ])(
     'rejects HTTP $status with an exact SseError (subscribed: $subscribe)',
-    async ({ status, statusText, subscribe }) => {
-      const fetch = vi.fn().mockResolvedValue(new Response('nope', { status, statusText }))
+    async ({ status, statusText, body, detail, subscribe }) => {
+      const fetch = vi.fn().mockResolvedValue(
+        new Response(body, {
+          status,
+          statusText,
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
       vi.stubGlobal('fetch', fetch)
       const onError = vi.fn()
       const pending = postStream(
@@ -69,7 +88,7 @@ describe('postStream', () => {
       expect(error).toMatchObject({
         name: 'SseError',
         status,
-        message: `SSE request failed: ${status} ${statusText}`,
+        message: detail ?? `SSE request failed: ${status} ${statusText}`,
       })
       if (subscribe) {
         expect(onError).toHaveBeenCalledOnce()

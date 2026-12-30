@@ -1,4 +1,5 @@
 import logging
+from datetime import timedelta
 from typing import Dict, List
 
 import pandas as pd
@@ -27,12 +28,20 @@ def get_telemetry_data_from_db(year: int, gp: str, session: str, drivers: list):
         laps_data = laps_data.fillna(0)
         laps_data = laps_data.replace([float('inf'), float('-inf')], 0)
 
+    # Keep the raw API's numeric seconds for FastF1 duration columns.
+    laps = [
+        {
+            column: value.total_seconds() if isinstance(value, timedelta) else value
+            for column, value in lap.items()
+        }
+        for lap in laps_data.to_dict("records")
+    ]
     return {
         "year": year,
         "gp": gp,
         "session": session,
         "drivers": drivers,
-        "laps": laps_data.to_dict('records') if not laps_data.empty else []
+        "laps": laps
     }
 
 
