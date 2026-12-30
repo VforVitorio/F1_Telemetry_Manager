@@ -71,6 +71,31 @@ def synthetic_race(offline_data):
     return race_dir
 
 
+def test_telemetry_data_serializes_raw_lap_durations_in_seconds(mounted_client, monkeypatch):
+    from backend.services.telemetry import fastf1_client
+    from fastf1.core import Laps
+
+    laps = Laps(
+        {
+            "Driver": ["VER", "NOR"],
+            "DriverNumber": ["1", "4"],
+            "LapTime": pd.to_timedelta([108.815, 109.2], unit="s"),
+            "Sector1Time": pd.to_timedelta([31.25, 32], unit="s"),
+        }
+    )
+    monkeypatch.setattr(fastf1_client, "get_loaded_session", lambda *_: SimpleNamespace(laps=laps))
+
+    response = mounted_client.get(
+        f"{API}/telemetry/data",
+        params={"year": 2025, "gp": "Monaco", "session": "R", "drivers": "VER"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["laps"] == [
+        {"Driver": "VER", "DriverNumber": "1", "LapTime": 108.815, "Sector1Time": 31.25}
+    ]
+
+
 def test_telemetry_race_data_serializes_featured_laps(mounted_client, synthetic_race):
     response = mounted_client.get(f"{API}/telemetry/race-data", params={"gp": "Melbourne"})
 
