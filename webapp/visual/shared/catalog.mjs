@@ -1,0 +1,38 @@
+/** The reconstructed React screenshot IDs, grouped by source recipe. */
+export const CATALOG = Object.freeze({
+  chat: ['chat-empty', 'chat-running', 'chat-result', 'chat-failure', 'chat-reports'],
+  comparison: ['compare-empty', 'compare-result', 'compare-replay'],
+  dashboard: ['dash-empty', 'dash-session', 'dash-lap'],
+  lab: [
+    'lab-ready',
+    'lab-pace',
+    'lab-tyre',
+    'lab-overtake',
+    'lab-safety',
+    'lab-pit',
+    'lab-radio',
+    'lab-history',
+  ],
+  race: [
+    'race-speed',
+    'race-fuel',
+    'race-adjustment',
+    'race-rate',
+    'race-percent',
+    'race-gaps',
+    'race-windows',
+    'race-radio',
+    'race-regs',
+    'race-data',
+  ],
+  strategy: [
+    'strategy-input',
+    'strategy-running',
+    'strategy-decision',
+    'strategy-pace',
+    'strategy-tire',
+    'strategy-situation',
+    'strategy-pit',
+  ],
+  theme: ['theme-light'],
+})
