@@ -30,7 +30,7 @@ def test_legacy_parent_projection_drops_retrospective_inputs(monkeypatch):
     pd = pytest.importorskip("pandas")
     laps_augment = pytest.importorskip("src.f1_strat_manager.laps_augment")
 
-    from backend.api.v1.endpoints.strategy import _decision_weather_frame
+    from backend.services.strategy_data import _decision_weather_frame
 
     monkeypatch.delattr(laps_augment, "decision_weather_at", raising=False)
     historical = pd.DataFrame(

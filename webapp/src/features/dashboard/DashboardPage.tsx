@@ -135,9 +135,7 @@ export function DashboardPage() {
   }
 
   const hasDrivers = search.drivers.length > 0
-  // Drivers are chosen but lap-times settled with no data (backend down, or no
-  // laps for these drivers this session): show ONE clear notice instead of a
-  // lap-chart banner contradicting seven telemetry loaders that never resolve.
+  // Show one notice if lap times cannot be loaded or the selection has no timed laps.
   const lapTimesFailed =
     hasDrivers &&
     !lapTimesQuery.isLoading &&
@@ -182,8 +180,11 @@ export function DashboardPage() {
           >
             <TriangleAlert className="size-5 shrink-0 text-warning" aria-hidden="true" />
             <span>
-              No lap data for this selection. The backend may be unavailable, or these drivers set
-              no timed laps in this session — try another session or driver.
+              {lapTimesQuery.isError
+                ? lapTimesQuery.error instanceof Error
+                  ? lapTimesQuery.error.message
+                  : 'Lap times could not be loaded.'
+                : 'No timed laps for this selection. Try another session or driver.'}
             </span>
           </div>
         ) : (

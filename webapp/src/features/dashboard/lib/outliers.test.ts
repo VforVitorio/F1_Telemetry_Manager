@@ -1,10 +1,18 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { applyLapFilters, detectOutlierIndices } from './outliers'
+import { fastestLapPerDriver } from './fastestLap'
 import type { LapTime } from '@/lib/api/telemetry'
 
 function lap(driver: string, lap_number: number, lap_time: number): LapTime {
-  return { driver, lap_number, lap_time, is_valid: true, compound: 'medium' }
+  return {
+    driver,
+    lap_number,
+    lap_time,
+    is_valid: true,
+    is_personal_best: false,
+    compound: 'medium',
+  }
 }
 
 describe('detectOutlierIndices', () => {
@@ -47,9 +55,17 @@ describe('applyLapFilters', () => {
     expect(visible).toHaveLength(9)
   })
 
-  it('invalid filter is a no-op with the current backend shape', () => {
-    const { visible, invalidCount } = applyLapFilters(laps, true, false)
-    expect(invalidCount).toBe(0)
-    expect(visible).toHaveLength(9)
+  it('hides an invalid lap and keeps an accurate non-personal-best lap', () => {
+    const invalid = { ...lap('VER', 1, 69), is_valid: false }
+    const personalBest = { ...lap('VER', 2, 79), is_personal_best: true }
+    const slower = lap('VER', 3, 80)
+    const timedLaps = [invalid, personalBest, slower]
+    expect(applyLapFilters(timedLaps, true, false)).toEqual({
+      visible: [personalBest, slower],
+      invalidCount: 1,
+      outlierCount: 0,
+    })
+    expect(applyLapFilters(timedLaps, true, true).visible).toEqual(timedLaps)
+    expect(fastestLapPerDriver(timedLaps, ['VER'])).toEqual({ VER: 2 })
   })
 })

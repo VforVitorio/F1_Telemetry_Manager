@@ -7,8 +7,19 @@ from weakref import ReferenceType, ref
 
 import numpy as np
 import pandas as pd
+from backend.models.http_responses import public_errors
+from backend.models.telemetry_responses import (
+    DriversResponse,
+    GPsResponse,
+    LapTelemetryResponse,
+    LapTimesResponse,
+    PrewarmResponse,
+    RaceDataResponse,
+    RawTelemetryResponse,
+    SessionsResponse,
+)
 from backend.services.telemetry.session_cache import prewarm_session
-from backend.services.telemetry.telemetry_service import (
+from backend.services.telemetry_service import (
     get_available_drivers,
     get_available_gps,
     get_available_sessions,
@@ -34,7 +45,10 @@ router = APIRouter(prefix="/telemetry", tags=["telemetry"])
 # whole server. See session_cache.py for the parse-once half of the fix.
 
 
-@router.get("/data")
+@router.get(
+    "/data", operation_id="get_telemetry_data", response_model=RawTelemetryResponse,
+    responses=public_errors(404, 503, 500),
+)
 def get_telemetry_data(
     year: int = Query(...),
     gp: str = Query(...),
@@ -46,7 +60,9 @@ def get_telemetry_data(
     return data
 
 
-@router.post("/prewarm", status_code=202)
+@router.post(
+    "/prewarm", status_code=202, operation_id="prewarm_telemetry", response_model=PrewarmResponse
+)
 def prewarm(
     background_tasks: BackgroundTasks,
     year: int = Query(...),
@@ -64,7 +80,10 @@ def prewarm(
     return {"status": "prewarming", "year": year, "gp": gp, "session": session}
 
 
-@router.get("/gps")
+@router.get(
+    "/gps", operation_id="get_telemetry_gps", response_model=GPsResponse,
+    responses=public_errors(503, 500),
+)
 def get_gps(year: int = Query(..., description="Year of the season (e.g., 2024)")):
     """
     Get available Grand Prix events for a specific year.
@@ -73,7 +92,10 @@ def get_gps(year: int = Query(..., description="Year of the season (e.g., 2024)"
     return {"gps": gp_list}
 
 
-@router.get("/sessions")
+@router.get(
+    "/sessions", operation_id="get_telemetry_sessions", response_model=SessionsResponse,
+    responses=public_errors(404, 503, 500),
+)
 def get_sessions(
     year: int = Query(..., description="Year of the season"),
     gp: str = Query(..., description="Grand Prix name")
@@ -85,7 +107,10 @@ def get_sessions(
     return {"sessions": session_list}
 
 
-@router.get("/drivers")
+@router.get(
+    "/drivers", operation_id="get_telemetry_drivers", response_model=DriversResponse,
+    responses=public_errors(404, 503, 500),
+)
 def get_drivers(
     year: int = Query(..., description="Year of the season"),
     gp: str = Query(..., description="Grand Prix name"),
@@ -101,14 +126,16 @@ def get_drivers(
 @router.get(
     "/lap-times",
     operation_id="get_lap_times",
+    response_model=LapTimesResponse,
+    responses=public_errors(404, 503, 500),
     summary="Lap-time series for one or more drivers (pace comparison chart)",
     description=(
         "Use this tool when the user wants a CHART of lap times across a "
         "stint or race — pace evolution, who was faster lap-by-lap, "
         "tyre-life effects on lap time.  Accepts one driver (single "
         "trace) or several comma-separated codes (overlay).  Returns the "
-        "full lap-time list per driver; the frontend renders a Plotly "
-        "line chart inline.  Prefer this over predict_pace for "
+        "timed laps per driver with independent is_valid and is_personal_best "
+        "flags; invalid laps remain available for the chart. Prefer this over predict_pace for "
         "historical pace comparison; use predict_pace only when the user "
         "asks to FORECAST a future race lap."
     ),
@@ -133,6 +160,8 @@ def get_laps(
 @router.get(
     "/lap-telemetry",
     operation_id="get_telemetry",
+    response_model=LapTelemetryResponse,
+    responses=public_errors(404, 503, 500),
     summary="Speed / throttle / brake trace for ONE driver on ONE lap",
     description=(
         "Use this tool when the user wants the telemetry of a SPECIFIC "
@@ -383,6 +412,8 @@ def get_race_data(
 @router.get(
     "/race-data",
     operation_id="get_race_data",
+    response_model=RaceDataResponse,
+    responses=public_errors(404, 500),
     summary="Full race overview — positions and lap times for a Grand Prix",
     description=(
         "Use this tool when the user wants a HIGH-LEVEL view of a race "

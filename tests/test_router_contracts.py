@@ -1,8 +1,10 @@
 """Representative HTTP and SSE contracts on the production REST app."""
 
+import asyncio
 import json
 import os
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import pandas as pd
@@ -66,6 +68,7 @@ def synthetic_race(offline_data):
     laps.assign(GP_Name="Melbourne", LapTime_s=[91.5], Time_s=[91.5]).to_parquet(
         offline_data / "processed" / "laps_featured_2025.parquet", index=False
     )
+    return race_dir
 
 
 def test_telemetry_race_data_serializes_featured_laps(mounted_client, synthetic_race):
@@ -268,6 +271,120 @@ def test_simulation_sse_closes_after_completed_replay(mounted_client, synthetic_
     assert summary["positions"] == {"start": 1, "end": 1, "delta": 0}
     for field in ("status", "actions", "positions"):
         assert all(type(value) is int for value in summary[field].values()), field
+
+
+@pytest.mark.parametrize(
+    ("params", "status", "detail"),
+    [
+        ({"gp": "Lusail"}, 404, "No replay data for the requested race."),
+        ({"driver": "NOT"}, 404, "Driver not found in the requested race."),
+        ({"lap_range": [1, 2]}, 422, "Lap range must be ordered and within the recorded race."),
+        ({"year": 2024}, 503, "data_unavailable: Requested telemetry data is unavailable."),
+    ],
+)
+def test_simulation_rejects_bad_requests_before_sse(
+    mounted_client, synthetic_race, params, status, detail
+):
+    payload = {"gp": "Melbourne", "driver": "NOR", "team": "McLaren", "no_llm": True}
+    response = mounted_client.post(f"{API}/strategy/simulate", json=payload | params)
+
+    assert response.status_code == status
+    assert response.headers["content-type"] == "application/json"
+    if status == 422:
+        (issue,) = response.json()["detail"]
+        assert issue["loc"] == ["body", "lap_range"]
+        assert issue["msg"] == detail
+    else:
+        assert response.json() == {"detail": detail}
+
+
+def test_simulation_rejects_unreadable_raw_laps(mounted_client, synthetic_race):
+    from backend.core.public_errors import DATA_ERROR
+
+    (synthetic_race / "laps.parquet").write_text("invalid parquet", encoding="utf-8")
+    response = mounted_client.post(
+        f"{API}/strategy/simulate",
+        json={"gp": "Melbourne", "driver": "NOR", "team": "McLaren", "no_llm": True},
+    )
+    assert response.status_code == 503
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {"detail": DATA_ERROR}
+
+
+def test_simulation_reports_fatal_runtime_failure_on_stream(mounted_client, synthetic_race, monkeypatch):
+    from backend.core.public_errors import INTERNAL_ERROR
+    from backend.services.simulation import simulator
+
+    def fail(*_args):
+        raise RuntimeError("private setup detail")
+
+    monkeypatch.setattr(simulator, "_build_rcm_feed", fail)
+    response = mounted_client.post(
+        f"{API}/strategy/simulate",
+        json={"gp": "Melbourne", "driver": "NOR", "team": "McLaren", "no_llm": True},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].split(";")[0] == "text/event-stream"
+    start, error = parse_sse(response.text)
+    assert start[0] is None and start[1]["type"] == "start"
+    assert error == (None, {"type": "error", "data": {"lap": 0, "message": INTERNAL_ERROR}})
+    assert "private setup detail" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_simulation_heartbeats_during_first_lap_and_cancels_on_disconnect(
+    synthetic_race, monkeypatch
+):
+    from backend.api.v1.endpoints.strategy import SimulateRequest, simulate
+    from backend.core import streaming
+    from backend.services.simulation import simulator
+
+    laps_path = synthetic_race / "laps.parquet"
+    first = pd.read_parquet(laps_path)
+    second = first.assign(LapNumber=2, Time=2 * first["Time"], TyreLife=2)
+    pd.concat([first, second], ignore_index=True).to_parquet(laps_path, index=False)
+    entered, release = Event(), Event()
+    attempted = []
+
+    def hold_first_lap(_race_state, lap_state, _laps_df):
+        attempted.append(lap_state["lap_number"])
+        entered.set()
+        assert release.wait(5), "the test did not release first-lap inference"
+        return {"action": "STAY_OUT"}
+
+    monkeypatch.setattr(streaming, "SSE_HEARTBEAT_SECONDS", 0.05)
+    state = SimpleNamespace(lap=1, position=1, tyre_life=1, compound="MEDIUM", gap_ahead_s=None)
+    monkeypatch.setattr(simulator, "_local_build_race_state", lambda *_, **_kw: state)
+    monkeypatch.setattr(simulator, "_run_no_llm_path", hold_first_lap)
+    request = SimulateRequest(gp="Melbourne", driver="NOR", team="McLaren", no_llm=True)
+    response = await asyncio.to_thread(simulate, request)
+    messages = asyncio.Queue()
+    disconnect, disconnected = asyncio.Event(), asyncio.Event()
+
+    async def receive():
+        await disconnect.wait()
+        disconnected.set()
+        return {"type": "http.disconnect"}
+
+    serving = asyncio.create_task(response({"type": "http"}, receive, messages.put))
+    try:
+        async with asyncio.timeout(3):
+            assert (await messages.get())["status"] == 200
+            start = (await messages.get())["body"].decode()
+            assert parse_sse(start)[0][1]["type"] == "start"
+            assert await asyncio.to_thread(entered.wait, 2)
+            for _ in range(2):
+                assert (await messages.get())["body"] == b": heartbeat\n\n"
+            disconnect.set()
+            await disconnected.wait()
+    finally:
+        disconnect.set()
+        release.set()
+        await asyncio.wait_for(serving, 5)
+
+    assert attempted == [1]
+    assert messages.empty()
 
 
 def test_warmup_serializes_prepared_resources(mounted_client, monkeypatch):

@@ -21,6 +21,7 @@ _SESSION_LABELS = {
 
 
 class IndexedEvent(TypedDict):
+    name: str
     aliases: list[str]
     sessions: list[str]
     drivers: dict[str, list[str]]
@@ -41,6 +42,7 @@ def _load_index() -> tuple[dict[int, list[str]], dict[int, dict[str, IndexedEven
             by_name: dict[str, IndexedEvent] = {}
             ambiguous = set()
             for name, event in schedule.items():
+                event = {"name": name, **event}
                 for label in (name, *event["aliases"]):
                     key = label.casefold()
                     if key in by_name and by_name[key] is not event:

@@ -1,6 +1,5 @@
 // TanStack Query hooks for the Dashboard data layer. All wrap the typed
-// openapi-fetch client and narrow the `unknown` telemetry bodies (see
-// lib/api/telemetry.ts). Historical data never changes, so `staleTime:
+// openapi-fetch client. Historical data never changes, so `staleTime:
 // Infinity` — nav and UI toggles never trigger a refetch (perf target P4-3).
 //
 // Design: the store holds the SELECTED laps; `useLapTelemetries` turns that
@@ -16,7 +15,6 @@ import {
   narrowCircuitDomination,
   narrowDrivers,
   narrowLapTelemetry,
-  narrowLapTimes,
   narrowStringList,
   type CircuitDomination,
   type DriverOption,
@@ -120,8 +118,11 @@ export function useLapTimes(search: DashboardSearch) {
       const { data, error } = await api.GET('/api/v1/telemetry/lap-times', {
         params: { query: { year: year!, gp: gp!, session: session!, drivers: driversCsv } },
       })
-      if (error) throw error
-      return narrowLapTimes(data)
+      if (error) {
+        const detail = error.detail
+        throw new Error(typeof detail === 'string' ? detail : 'Lap times could not be loaded.')
+      }
+      return data?.lap_times ?? []
     },
     enabled,
     ...HISTORICAL,

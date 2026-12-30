@@ -3,9 +3,19 @@ import logging
 import pandas as pd
 import pytest
 from backend.services import telemetry_service as race_telemetry_service
-from backend.services.telemetry import fastf1_client, telemetry_service
+from backend.services.telemetry import fastf1_client, source, telemetry_service
 from backend.services.telemetry_service import _get_lap_data, get_circuit_domination_data
 from fastf1.core import Laps
+
+
+def test_gps_fallback_reports_lap_distance_in_metres():
+    class Lap(dict):
+        def get_telemetry(self):
+            return pd.DataFrame({"X": [0, 30], "Y": [0, 40], "Speed": [100, 110]})
+
+    lap = Lap(LapNumber=2, LapTime=pd.Timedelta(seconds=90))
+    result = race_telemetry_service.extract_telemetry_from_lap(lap, "NOR")
+    assert result["distance"] == [0.0, 5.0]
 
 
 @pytest.mark.parametrize(
@@ -56,7 +66,8 @@ def test_get_lap_telemetry_logs_only_safe_exception_type(monkeypatch, caplog):
 
     monkeypatch.setattr(telemetry_service, "SessionData", BrokenSessionData)
     with caplog.at_level(logging.ERROR, logger=telemetry_service.__name__):
-        assert telemetry_service.get_lap_telemetry(2025, "Australia", "R", "NOR", 8) == {}
+        with pytest.raises(RuntimeError):
+            telemetry_service.get_lap_telemetry(2025, "Australia", "R", "NOR", 8)
 
     assert "Telemetry request failed (RuntimeError)" in caplog.text
     assert marker not in caplog.text
@@ -181,7 +192,7 @@ def test_get_available_sessions_skips_only_unavailable_session_names(monkeypatch
                 return object()
             raise ValueError("session does not exist")
 
-    monkeypatch.setattr(telemetry_service.fastf1, "get_event", lambda year, gp: EventStub())
+    monkeypatch.setattr(telemetry_service, "find_event", lambda year, gp: EventStub())
 
     # Exercise FastF1 fallback outside the bundled historical seasons.
     assert telemetry_service.get_available_sessions(2099, "Australia") == ["Q"]
@@ -192,29 +203,25 @@ def test_get_available_sessions_propagates_process_interrupts(monkeypatch):
         def get_session(self, session_name):
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(telemetry_service.fastf1, "get_event", lambda year, gp: EventStub())
+    monkeypatch.setattr(telemetry_service, "find_event", lambda year, gp: EventStub())
 
     with pytest.raises(KeyboardInterrupt):
         telemetry_service.get_available_sessions(2099, "Australia")
 
 
-def test_get_available_sessions_reports_safe_schedule_error(monkeypatch, capsys):
-    def fail_to_get_event(year, gp):
+def test_get_available_sessions_reports_safe_schedule_error(monkeypatch, caplog):
+    def fail_to_get_schedule(year, **kwargs):
         raise RuntimeError("schedule unavailable\nFORGED_EXCEPTION")
 
-    monkeypatch.setattr(telemetry_service.fastf1, "get_event", fail_to_get_event)
+    monkeypatch.setattr(source.fastf1, "get_event_schedule", fail_to_get_schedule)
 
-    assert telemetry_service.get_available_sessions(2025, "Australia\nFORGED_REQUEST") == [
-        "FP1",
-        "FP2",
-        "FP3",
-        "Q",
-        "R",
-    ]
-    output = capsys.readouterr().out
-    assert "Session lookup failed (RuntimeError)" in output
-    assert "FORGED_EXCEPTION" not in output
-    assert "FORGED_REQUEST" not in output
+    with pytest.raises(source.TelemetrySourceUnavailable, match="could not load the schedule"):
+        telemetry_service.get_available_sessions(2025, "Australia\nFORGED_REQUEST")
+    assert caplog.messages == ["Grand Prix schedule lookup failed"]
+    record = caplog.records[0]
+    assert record.__dict__["error_type"] == "RuntimeError"
+    assert "FORGED_EXCEPTION" not in caplog.text
+    assert "FORGED_REQUEST" not in caplog.text
 
 
 def test_get_lap_times_skips_and_logs_invalid_lap_time(monkeypatch, caplog):
@@ -261,6 +268,7 @@ def test_get_lap_times_skips_and_logs_invalid_lap_time(monkeypatch, caplog):
             "lap_number": 7,
             "lap_time": 90.0,
             "is_valid": True,
+            "is_personal_best": True,
             "compound": "soft",
         }
     ]

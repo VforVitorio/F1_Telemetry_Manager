@@ -1,10 +1,8 @@
 import type { LapTime } from '@/lib/api/telemetry'
 
 /**
- * Each driver's fastest lap NUMBER (by `lap_time`), computed from the full
- * (unfiltered) lap set — the outlier/invalid toggles must not hide a driver's
- * genuine fastest lap. Drives both the SELECT FASTEST LAPS button and the
- * auto-load-on-selection behaviour.
+ * Each driver's fastest valid lap by elapsed time. The chart toggles do not
+ * affect the automatic selection or the Select fastest laps button.
  */
 export function fastestLapPerDriver(
   lapTimes: LapTime[],
@@ -12,7 +10,7 @@ export function fastestLapPerDriver(
 ): Record<string, number> {
   const fastest: Record<string, number> = {}
   for (const driver of drivers) {
-    const driverLaps = lapTimes.filter((lap) => lap.driver === driver)
+    const driverLaps = lapTimes.filter((lap) => lap.driver === driver && lap.is_valid)
     if (driverLaps.length === 0) continue
     const quickest = driverLaps.reduce((best, lap) => (lap.lap_time < best.lap_time ? lap : best))
     fastest[driver] = quickest.lap_number

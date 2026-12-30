@@ -136,8 +136,11 @@ export function LabContextBar({ search, onPatch, control }: LabContextBarProps) 
               <CompoundPill compound={lapState.driver.compound} />
               <MetricRow
                 items={[
-                  { label: 'age', value: `${lapState.driver.tyre_life}` },
-                  { label: 'pos', value: `P${lapState.driver.position}` },
+                  { label: 'age', value: lapState.driver.tyre_life?.toString() ?? '—' },
+                  {
+                    label: 'pos',
+                    value: lapState.driver.position === null ? '—' : `P${lapState.driver.position}`,
+                  },
                   { label: 'stint', value: `${lapState.driver.stint}` },
                 ]}
               />

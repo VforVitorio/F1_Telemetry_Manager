@@ -13,8 +13,9 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from backend.api.v1.endpoints import (
     chat,
@@ -26,15 +27,13 @@ from backend.api.v1.endpoints import (
 )
 from backend.core.auth import ApiKeyMiddleware, enforce_startup_security
 from backend.core.config import FRONTEND_URL, mcp_enabled
+from backend.core.public_errors import INTERNAL_ERROR
 from backend.mcp_tools import _mount_openapi_tools
 from backend.mcp_tools import mcp as mcp_server
+from backend.models.http_responses import LivenessResponse, RootResponse
+from backend.services.telemetry.source import TelemetryNotFound, TelemetrySourceUnavailable
 
 logger = logging.getLogger(__name__)
-
-# Hub downloads can redirect to signed URLs. The transport's INFO request
-# records include the query string even when the application logs only a phase.
-logging.getLogger("httpx").setLevel(logging.WARNING)
-logging.getLogger("httpx2").setLevel(logging.WARNING)
 
 
 class _LegacyMCPPathAliasMiddleware:
@@ -83,6 +82,10 @@ async def lifespan(app):
     """
     # Security A1 (#224): fail closed on a non-loopback bind with no key before
     # any heavy init runs.
+    logging.basicConfig(level=logging.INFO)
+    # Hub downloads can redirect to signed URLs. Keep their queries out of logs.
+    for transport in ("httpx", "httpx2"):
+        logging.getLogger(transport).setLevel(logging.WARNING)
     enforce_startup_security()
     async with mcp_app.lifespan(app):
         _mount_openapi_tools(app)
@@ -142,12 +145,31 @@ else:
     )
 
 
-@app.get("/")
+@app.exception_handler(TelemetryNotFound)
+async def handle_missing_telemetry(_request: Request, exc: TelemetryNotFound) -> JSONResponse:
+    """Report a selection missing from a successfully loaded source."""
+    return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+
+@app.exception_handler(TelemetrySourceUnavailable)
+async def handle_telemetry_outage(_request: Request, exc: TelemetrySourceUnavailable) -> JSONResponse:
+    """Report a telemetry source that could not supply data."""
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
+@app.exception_handler(Exception)
+async def handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
+    """Keep internal diagnostics out of the public error response."""
+    logger.error("Unhandled API error (%s)", type(exc).__name__)
+    return JSONResponse(status_code=500, content={"detail": INTERNAL_ERROR})
+
+
+@app.get("/", operation_id="get_service_info", response_model=RootResponse)
 def root():
     return {"message": "F1 Telemetry API is running"}
 
 
-@app.get("/health")
+@app.get("/health", operation_id="get_service_health", response_model=LivenessResponse)
 def health():
     """Unauthenticated liveness probe (open path — see core/auth.py OPEN_PATHS)."""
     return {"status": "ok"}

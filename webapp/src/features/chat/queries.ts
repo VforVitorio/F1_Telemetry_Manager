@@ -39,11 +39,6 @@ export function useChatHealth() {
   return useQuery({
     queryKey: queryKeys.chat.health(),
     queryFn: async (): Promise<ChatHealth> => {
-      // `/chat/health`'s generated schema documents only a 200 response (the
-      // handler's 500 path, `chat.py:54-56`, is a real runtime possibility the
-      // OpenAPI types do not model) — checking `response.ok` instead of the
-      // `error`/`data` pair avoids TypeScript narrowing this branch away as
-      // unreachable when the schema claims failure is impossible.
       const { data, response } = await api.GET('/api/v1/chat/health')
       if (!response.ok || !data) {
         throw new Error(`Chat health check failed (${response.status})`)

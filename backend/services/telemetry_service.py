@@ -1,10 +1,4 @@
-"""
-Telemetry Service
-
-This module provides business logic for fetching and processing F1 telemetry data
-using the FastF1 API. It handles GPS coordinate processing, circuit rotation,
-microsector calculation, and driver comparison.
-"""
+"""Telemetry service entry point for session metadata, raw traces and comparisons."""
 
 import logging
 import warnings
@@ -16,13 +10,37 @@ import pandas as pd
 
 from backend.core.driver_colors import get_driver_color
 from backend.core.paths import get_data_root
+from backend.services.telemetry.historical_metadata import circuit_length_m
+from backend.services.telemetry.samples import cumulative_distance, gps_mask, sample_distance
 from backend.services.telemetry.session_cache import get_loaded_session
+from backend.services.telemetry.source import TelemetryNotFound, TelemetrySourceUnavailable
+from backend.services.telemetry.telemetry_service import (
+    get_available_drivers,
+    get_available_gps,
+    get_available_sessions,
+    get_lap_telemetry,
+    get_lap_times,
+    get_telemetry_data_from_db,
+)
+
+__all__ = [
+    "extract_telemetry_from_lap",
+    "fetch_lap_telemetry",
+    "get_available_drivers",
+    "get_available_gps",
+    "get_available_sessions",
+    "get_circuit_domination_data",
+    "get_driver_qualifying_phases",
+    "get_fastest_lap_in_q_phase",
+    "get_highest_common_q_phase",
+    "get_lap_telemetry",
+    "get_lap_times",
+    "get_telemetry_data_from_db",
+]
 
 # Suppress specific FastF1/pandas warnings
 warnings.filterwarnings('ignore', message='.*fill_value.*')
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Enable FastF1 cache to avoid re-downloading data.
@@ -37,35 +55,8 @@ logger = logging.getLogger(__name__)
 cache_dir = get_data_root() / "cache" / "fastf1"
 cache_dir.mkdir(parents=True, exist_ok=True)
 fastf1.Cache.enable_cache(str(cache_dir))
-logger.info(f"FastF1 cache enabled at: {cache_dir}")
+logger.info("FastF1 cache enabled", extra={"cache_path": str(cache_dir)})
 
-# Official track lengths in meters (imported from frontend for consistency)
-OFFICIAL_TRACK_LENGTHS = {
-    'Belgium': 7004,      # Spa-Francorchamps
-    'Monaco': 3337,       # Circuit de Monaco
-    'Italy': 5793,        # Monza
-    'Bahrain': 5412,      # Bahrain International Circuit
-    'Spain': 4675,        # Circuit de Barcelona-Catalunya
-    'Austria': 4318,      # Red Bull Ring
-    'Britain': 5891,      # Silverstone
-    'Hungary': 4381,      # Hungaroring
-    'Netherlands': 4259,  # Circuit Zandvoort
-    'Singapore': 5063,    # Marina Bay Street Circuit
-    'Japan': 5807,        # Suzuka International Racing Course
-    'Qatar': 5380,        # Lusail International Circuit
-    'United States': 5513,  # Circuit of the Americas
-    'Mexico': 4304,       # Autódromo Hermanos Rodríguez
-    'Brazil': 4309,       # Interlagos
-    'Las Vegas': 6201,    # Las Vegas Strip Circuit
-    'Abu Dhabi': 5281,    # Yas Marina Circuit
-    'Australia': 5278,    # Albert Park
-    'Saudi Arabia': 6174,  # Jeddah Corniche Circuit
-    'Miami': 5412,        # Miami International Autodrome
-    'Emilia Romagna': 4909,  # Imola
-    'Canada': 4361,       # Circuit Gilles Villeneuve
-    'Azerbaijan': 6003,   # Baku City Circuit
-    'China': 5451,        # Shanghai International Circuit
-}
 
 
 def get_circuit_domination_data(
@@ -89,8 +80,8 @@ def get_circuit_domination_data(
 
     Returns:
         Dictionary containing:
-            - x: List of x coordinates (meters)
-            - y: List of y coordinates (meters)
+            - x: Horizontal plot coordinates
+            - y: Vertical plot coordinates
             - colors: List of hex colors for each segment (one per point pair)
             - drivers: List of driver metadata dicts with 'driver' code and 'color' hex
 
@@ -107,6 +98,8 @@ def get_circuit_domination_data(
         # telemetry endpoints) instead of a fresh load per request.
         session = get_loaded_session(year, gp, session_type)
         logger.info("Session loaded successfully")
+    except (TelemetryNotFound, TelemetrySourceUnavailable):
+        raise
     except Exception as exc:
         logger.error("FastF1 session load failed (%s)", type(exc).__name__)
         raise ValueError("Session not found or failed to load") from None
@@ -114,10 +107,12 @@ def get_circuit_domination_data(
     # Get circuit info for rotation
     circuit_info = session.get_circuit_info()
     rotation_angle = getattr(circuit_info, 'rotation', 0)
-    logger.info(f"Circuit rotation: {rotation_angle}°")
+    logger.debug("Circuit rotation resolved", extra={"rotation_degrees": rotation_angle})
 
-    # Get official track length
-    track_length = OFFICIAL_TRACK_LENGTHS.get(gp)
+    # Prefer the event that FastF1 actually loaded, including for country aliases.
+    event = getattr(session, "event", None)
+    event_name = event.get("EventName", gp) if event is not None else gp
+    track_length = circuit_length_m(year, event_name)
     if not track_length:
         logger.warning("No official track length; using calculated length")
 
@@ -143,7 +138,7 @@ def get_circuit_domination_data(
                 logger.error("GPS data is not available in the telemetry response")
                 continue
 
-            mask = ~np.isnan(telemetry['X']) & ~np.isnan(telemetry['Y'])
+            mask = gps_mask(telemetry)
             x_orig = telemetry['X'][mask].to_numpy()
             y_orig = telemetry['Y'][mask].to_numpy()
             speed = telemetry['Speed'][mask].to_numpy()
@@ -157,26 +152,25 @@ def get_circuit_domination_data(
             # Apply rotation
             x_rot, y_rot = _apply_rotation(x_orig, y_orig, rotation_angle)
 
-            # Convert mm to meters
-            x_m = x_rot / 1000
-            y_m = y_rot / 1000
+            # Keep the historical plot scale. Distance is normalized separately.
+            plot_x = x_rot / 1000
+            plot_y = y_rot / 1000
 
             # Calculate cumulative distance
-            cumulative_distance = _calculate_cumulative_distance(x_m, y_m)
+            distance = cumulative_distance(x_rot / 10, y_rot / 10)
 
             # Scale to official track length if available
-            if track_length:
-                scale_factor = track_length / cumulative_distance[-1]
-                cumulative_distance *= scale_factor
+            if track_length and distance[-1] > 0:
+                distance *= track_length / distance[-1]
 
             driver_telemetry[driver] = {
-                'x': x_m,
-                'y': y_m,
+                'x': plot_x,
+                'y': plot_y,
                 'speed': speed,
-                'distance': cumulative_distance
+                'distance': distance
             }
 
-            logger.info("Processed telemetry points: %d", len(x_m))
+            logger.info("Processed telemetry points: %d", len(plot_x))
 
         except Exception as exc:
             if isinstance(exc, (KeyError, ValueError)):
@@ -240,22 +234,6 @@ def _apply_rotation(x: np.ndarray, y: np.ndarray, angle_deg: float) -> Tuple[np.
     y_rot = x * sin_a + y * cos_a
 
     return x_rot, y_rot
-
-
-def _calculate_cumulative_distance(x: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """
-    Calculate cumulative distance along the track.
-
-    Args:
-        x: X coordinates in meters
-        y: Y coordinates in meters
-
-    Returns:
-        Array of cumulative distances
-    """
-    distances = np.sqrt(np.diff(x)**2 + np.diff(y)**2)
-    cumulative = np.insert(np.cumsum(distances), 0, 0)
-    return cumulative
 
 
 def _calculate_microsector_dominance(
@@ -387,8 +365,8 @@ def fetch_lap_telemetry(
             - name: Driver code
             - lap: Lap number
             - distance: Cumulative distance along track (meters)
-            - x: GPS X coordinates (meters)
-            - y: GPS Y coordinates (meters)
+            - x: Horizontal plot coordinates
+            - y: Vertical plot coordinates
             - speed: Speed in km/h
             - throttle: Throttle percentage (0-100)
             - brake: Brake pressure (0-100)
@@ -402,6 +380,8 @@ def fetch_lap_telemetry(
     try:
         session = get_loaded_session(year, gp, session_type)
         logger.info("Telemetry session loaded")
+    except (TelemetryNotFound, TelemetrySourceUnavailable):
+        raise
     except Exception as exc:
         logger.error("FastF1 session load failed (%s)", type(exc).__name__)
         raise ValueError("Session not found") from None
@@ -415,60 +395,7 @@ def fetch_lap_telemetry(
     lap = _get_lap_data(driver_laps, driver, lap_number, use_fastest_lap)
     logger.info("Requested lap loaded")
 
-    # Get telemetry
-    telemetry = lap.get_telemetry()
-
-    # Get lap time in seconds
-    lap_time_seconds = lap['LapTime'].total_seconds(
-    ) if pd.notna(lap['LapTime']) else None
-
-    # Extract and clean GPS data
-    if 'X' not in telemetry.columns or 'Y' not in telemetry.columns:
-        raise ValueError("GPS data is not available for the requested lap")
-
-    # Filter out NaN values
-    mask = (~np.isnan(telemetry['X']) &
-            ~np.isnan(telemetry['Y']) &
-            ~np.isnan(telemetry['Speed']))
-
-    x_orig = telemetry['X'][mask].to_numpy()
-    y_orig = telemetry['Y'][mask].to_numpy()
-    speed = telemetry['Speed'][mask].to_numpy()
-    throttle = telemetry['Throttle'][mask].to_numpy(
-    ) if 'Throttle' in telemetry.columns else np.zeros_like(speed)
-    # Convert brake from boolean (0/1) to percentage (0-100)
-    brake = telemetry['Brake'][mask].to_numpy(
-    ) * 100 if 'Brake' in telemetry.columns else np.zeros_like(speed)
-
-    if len(x_orig) == 0:
-        raise ValueError(f"No valid GPS data for {driver} lap {lap_number}")
-
-    logger.info(f"Valid telemetry points: {len(x_orig)}")
-
-    # Convert from mm to meters
-    x_m = x_orig / 1000
-    y_m = y_orig / 1000
-
-    # Use FastF1's Distance if available, otherwise calculate it manually
-    if 'Distance' in telemetry.columns and not telemetry['Distance'][mask].isna().all():
-        # FastF1 provides Distance in meters
-        cumulative_distance = telemetry['Distance'][mask].to_numpy()
-    else:
-        # Fallback: Calculate cumulative distance from GPS coordinates
-        distances = np.sqrt(np.diff(x_m)**2 + np.diff(y_m)**2)
-        cumulative_distance = np.insert(np.cumsum(distances), 0, 0)
-
-    return {
-        'name': driver,
-        'lap': int(lap['LapNumber']),
-        'lap_time': lap_time_seconds,  # Total lap time in seconds
-        'distance': cumulative_distance.tolist(),
-        'x': x_m.tolist(),
-        'y': y_m.tolist(),
-        'speed': speed.tolist(),
-        'throttle': throttle.tolist(),
-        'brake': brake.tolist(),
-    }
+    return _gps_lap_payload(lap, driver)
 
 
 # ============ QUALIFYING PHASE FUNCTIONS ============
@@ -616,57 +543,35 @@ def extract_telemetry_from_lap(lap, driver: str) -> Dict:
         Dictionary with telemetry data (same format as fetch_lap_telemetry)
     """
     try:
-        telemetry = lap.get_telemetry()
-
-        # Get lap time in seconds
-        lap_time_seconds = lap['LapTime'].total_seconds(
-        ) if pd.notna(lap['LapTime']) else None
-
-        # Extract and clean GPS data
-        if 'X' not in telemetry.columns or 'Y' not in telemetry.columns:
-            raise ValueError("GPS data is not available for the requested lap")
-
-        # Filter out NaN values
-        mask = (~np.isnan(telemetry['X']) &
-                ~np.isnan(telemetry['Y']) &
-                ~np.isnan(telemetry['Speed']))
-
-        x_orig = telemetry['X'][mask].to_numpy()
-        y_orig = telemetry['Y'][mask].to_numpy()
-        speed = telemetry['Speed'][mask].to_numpy()
-        throttle = telemetry['Throttle'][mask].to_numpy(
-        ) if 'Throttle' in telemetry.columns else np.zeros_like(speed)
-        brake = telemetry['Brake'][mask].to_numpy(
-        ) * 100 if 'Brake' in telemetry.columns else np.zeros_like(speed)
-
-        if len(x_orig) == 0:
-            raise ValueError("No valid GPS data for the requested lap")
-
-        logger.info(f"Valid telemetry points: {len(x_orig)}")
-
-        # Convert from mm to meters
-        x_m = x_orig / 1000
-        y_m = y_orig / 1000
-
-        # Use FastF1's Distance if available
-        if 'Distance' in telemetry.columns and not telemetry['Distance'][mask].isna().all():
-            cumulative_distance = telemetry['Distance'][mask].to_numpy()
-        else:
-            distances = np.sqrt(np.diff(x_m)**2 + np.diff(y_m)**2)
-            cumulative_distance = np.insert(np.cumsum(distances), 0, 0)
-
-        return {
-            'name': driver,
-            'lap': int(lap['LapNumber']),
-            'lap_time': lap_time_seconds,
-            'distance': cumulative_distance.tolist(),
-            'x': x_m.tolist(),
-            'y': y_m.tolist(),
-            'speed': speed.tolist(),
-            'throttle': throttle.tolist(),
-            'brake': brake.tolist(),
-        }
-
+        return _gps_lap_payload(lap, driver)
     except Exception as exc:
-        logger.error("Telemetry extraction failed (%s)", type(exc).__name__)
+        logger.error("Telemetry extraction failed", extra={"error_type": type(exc).__name__})
         raise ValueError("Failed to extract telemetry") from None
+
+
+def _gps_lap_payload(lap, driver: str) -> Dict:
+    """Extract aligned GPS and car channels for the comparison payload."""
+    telemetry = lap.get_telemetry()
+    if not {"X", "Y"} <= set(telemetry.columns):
+        raise ValueError("GPS data is not available for the requested lap")
+    samples = telemetry.loc[gps_mask(telemetry) & telemetry["Speed"].notna()]
+    if samples.empty:
+        raise ValueError("No valid GPS data for the requested lap")
+
+    speed = samples["Speed"].to_numpy()
+    throttle = samples["Throttle"].to_numpy() if "Throttle" in samples else np.zeros_like(speed)
+    brake = samples["Brake"].to_numpy() * 100 if "Brake" in samples else np.zeros_like(speed)
+    lap_time = lap["LapTime"]
+    logger.debug("Extracted lap samples", extra={"sample_count": len(samples)})
+
+    return {
+        "name": driver,
+        "lap": int(lap["LapNumber"]),
+        "lap_time": lap_time.total_seconds() if pd.notna(lap_time) else None,
+        "distance": sample_distance(samples).tolist(),
+        "x": (samples["X"] / 1000).tolist(),
+        "y": (samples["Y"] / 1000).tolist(),
+        "speed": speed.tolist(),
+        "throttle": throttle.tolist(),
+        "brake": brake.tolist(),
+    }

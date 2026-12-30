@@ -185,8 +185,5 @@ def test_tire_range_assigns_a_gp_filtered_decision_prefix_to_the_agent():
         and any(isinstance(target, ast.Name) and target.id == "gp_df" for target in node.targets)
     ]
     assert len(race_assignments) == 1
-    race_filter = ast.unparse(race_assignments[0].value)
-    assert "GP_Name" in race_filter
-    assert "_resolve_gp_key" in race_filter
-    assert "request.gp" in race_filter
+    assert ast.unparse(race_assignments[0].value) == "_race_frame(laps_df, gp)"
     assert race_assignments[0].lineno < prefix.lineno < frame_assignments[0].lineno

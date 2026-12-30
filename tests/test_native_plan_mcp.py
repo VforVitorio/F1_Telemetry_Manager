@@ -45,18 +45,66 @@ async def test_native_mcp_tools_reach_the_guarded_telemetry_routes(monkeypatch, 
     from backend.services.chatbot.mcp_bridge import call_mcp_tool
 
     _launch(monkeypatch, tmp_path)
-    monkeypatch.setattr(telemetry, "get_lap_times", lambda *args: [91])
-    monkeypatch.setattr(telemetry, "get_lap_telemetry", lambda *args: {"speed": [300]})
+    timed_laps = [
+        {
+            "driver": "VER",
+            "lap_number": lap,
+            "lap_time": seconds,
+            "is_valid": valid,
+            "is_personal_best": personal_best,
+            "compound": "medium",
+        }
+        for lap, seconds, valid, personal_best in (
+            (2, 91.3, True, False),
+            (3, 90.5, True, True),
+            (4, 109.2, False, False),
+        )
+    ]
+    monkeypatch.setattr(telemetry, "get_lap_times", lambda *_args: timed_laps)
+    sample_trace = {
+        "driver": "VER",
+        "lap_number": 2,
+        "distance": [0.0, 100.0, 200.0],
+        "time": [0.0, 1.25, 2.45],
+        "speed": [285, 290, 300],
+        "throttle": [100, 100, 100],
+        "brake": [False, False, False],
+        "rpm": [11200, 11500, 11800],
+        "gear": [7, 7, 8],
+        "drs": [0, 0, 12],
+    }
+    monkeypatch.setattr(telemetry, "get_lap_telemetry", lambda *_args: sample_trace)
     monkeypatch.setenv("F1_STRAT_DATA_ROOT", str(tmp_path))
     monkeypatch.setattr(telemetry.laps_cache, "_cache", {})
     monkeypatch.setattr(telemetry, "_RACE_GAPS_CACHE", {})
     monkeypatch.setattr(telemetry, "_RACE_SOURCES", {})
     processed = tmp_path / "processed"
     processed.mkdir()
-    laps = pd.DataFrame([{"GP_Name": "Monza", "Driver": "VER", "TyreLife": 2}])
+    laps = pd.DataFrame(
+        [
+            {"GP_Name": "Monza", "Driver": "VER", "LapNumber": 2, "TyreLife": 2,
+             "Position": 1, "LapTime_s": 91.3, "Time_s": 183.5},
+            {"GP_Name": "Monza", "Driver": "LEC", "LapNumber": 2, "TyreLife": 2,
+             "Position": 2, "LapTime_s": 92.1, "Time_s": 184.8},
+        ],
+    )
     laps.to_parquet(processed / "laps_featured_2025.parquet")
-    monkeypatch.setattr(comparison, "fetch_lap_telemetry", lambda *args, **kwargs: {})
-    monkeypatch.setattr(comparison, "prepare_comparison_data", lambda **kwargs: {"delta": [1]})
+
+    def fetch_fastest(_year, _gp, _session, driver, *, use_fastest_lap):
+        assert use_fastest_lap
+        return {
+            "name": driver,
+            "lap": 3,
+            "lap_time": 90.5 if driver == "VER" else 92.1,
+            "distance": sample_trace["distance"],
+            "x": [0.0, 100.0, 170.0],
+            "y": [0.0, 0.0, 60.0],
+            "speed": sample_trace["speed"],
+            "throttle": sample_trace["throttle"],
+            "brake": [0, 0, 0],
+        }
+
+    monkeypatch.setattr(comparison, "fetch_lap_telemetry", fetch_fastest)
 
     backend = FastAPI()
     backend.include_router(telemetry.router, prefix="/api/v1")
@@ -78,29 +126,33 @@ async def test_native_mcp_tools_reach_the_guarded_telemetry_routes(monkeypatch, 
     race = {"year": 2025, "gp": "Monza"}
     session = {**race, "session": "R"}
     cases = [
-        ("get_lap_times", {**session, "drivers": "VER"}, "telemetry/lap-times", "lap_times", [91]),
+        ("get_lap_times", {**session, "drivers": "VER"}, "telemetry/lap-times"),
         (
             "get_telemetry",
             {**session, "driver": "VER", "lap_number": 2},
             "telemetry/lap-telemetry",
-            "speed",
-            [300],
         ),
         (
             "compare_drivers",
             {**session, "driver1": "VER", "driver2": "LEC"},
             "comparison/compare",
-            "delta",
-            [1],
         ),
-        ("get_race_data", race, "telemetry/race-data", "count", 1),
+        ("get_race_data", race, "telemetry/race-data"),
     ]
-    for name, arguments, path, key, expected in cases:
-        try:
-            result = await call_mcp_tool(name, arguments)
-        finally:
-            assert observed == [("GET", f"http://127.0.0.1:5188/api/v1/{path}", 200)]
-            observed.clear()
-        assert result[key] == expected
-        if name == "get_race_data":
-            assert result["race_data"][0]["TyreAge"] == 2
+    results = {}
+    for name, arguments, path in cases:
+        results[name] = await call_mcp_tool(name, arguments)
+        assert observed == [("GET", f"http://127.0.0.1:5188/api/v1/{path}", 200)]
+        observed.clear()
+
+    assert results["get_lap_times"]["lap_times"] == timed_laps
+    assert results["get_telemetry"] == sample_trace
+    compared = results["compare_drivers"]
+    assert compared["pilot1"]["name"] == "VER"
+    assert compared["pilot2"]["name"] == "LEC"
+    assert len(compared["circuit"]["x"]) == len(compared["delta"])
+    assert compared["delta"][-1] == pytest.approx(-1.6)
+    race_data = results["get_race_data"]
+    assert race_data["count"] == 2
+    assert race_data["race_data"][0]["TyreAge"] == 2
+    assert race_data["race_data"][1]["GapToCarAhead"] == pytest.approx(1.3)

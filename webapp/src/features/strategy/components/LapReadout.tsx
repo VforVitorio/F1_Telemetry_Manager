@@ -20,7 +20,7 @@ import { STRATEGY_YEAR } from '../search'
  *  A ZERO gap is a real measurement — two cars side by side — and renders as
  *  one. Keying "Leader" off zero branded 1,053 non-leading 2025 laps as the
  *  race leader (#878). */
-function formatGap(seconds: number | null, position: number): string {
+function formatGap(seconds: number | null, position: number | null): string {
   if (seconds === null) return position === 1 ? 'Leader' : '—'
   return `+${seconds.toFixed(1)}s`
 }
@@ -104,7 +104,10 @@ interface DuelLineProps {
  * timing-screen data only), so this is the best available proxy.
  */
 function DuelLine({ driver, rival }: DuelLineProps) {
-  const tyreDelta = driver.tyre_life - rival.tyre_life
+  const tyreDelta =
+    driver.tyre_life === null || rival.tyre_life === null
+      ? null
+      : driver.tyre_life - rival.tyre_life
   // Either car may have no car ahead to measure; a delta against an
   // absence is not a number, so the metric declines instead of inventing one.
   const gapDelta =
@@ -122,7 +125,7 @@ function DuelLine({ driver, rival }: DuelLineProps) {
         <span style={{ color: rivalColor }}>{rival.driver}</span>
       </span>
       <Separator />
-      <Metric label="Δtyre">{formatSigned(tyreDelta)} laps</Metric>
+      <Metric label="Δtyre">{tyreDelta === null ? '—' : `${formatSigned(tyreDelta)} laps`}</Metric>
       <Separator />
       <Metric label="Δgap">{gapDelta === null ? '—' : formatGapDelta(gapDelta)}</Metric>
       <Separator />
@@ -168,7 +171,7 @@ export function LapReadout({ lapState, rival, isPreview }: LapReadoutProps) {
         <span className="font-bold tabular-nums text-fg-1">LAP {lapState.lap_number}</span>
         <CompoundPill compound={driver.compound} />
         <Separator />
-        <Metric label="tyre">{driver.tyre_life} laps</Metric>
+        <Metric label="tyre">{driver.tyre_life === null ? '—' : `${driver.tyre_life} laps`}</Metric>
         <Separator />
         <Metric label="gap">{formatGap(driver.gap_ahead_s, driver.position)}</Metric>
         <Separator />
