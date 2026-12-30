@@ -1,5 +1,6 @@
 /// <reference types="vitest/config" />
 import { defineConfig } from 'vite'
+import { defaultExclude } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { fileURLToPath, URL } from 'node:url'
@@ -38,6 +39,7 @@ export default defineConfig({
     },
   },
   test: {
+    exclude: [...defaultExclude, 'visual/**/*.spec.mjs'],
     globals: true,
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
