@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 from backend.core.config import ProviderConfigurationError, resolve_simulation_provider
 
@@ -53,7 +55,49 @@ def test_no_llm_ignores_both_configuration_and_requested_provider(monkeypatch):
     assert os.environ["F1_LLM_PROVIDER"] == "invalid"
 
 
-def test_optional_driver2_preserves_simulation_stream(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("provider", "profile", "missing_module", "detail"),
+    [
+        ("chatgpt", "rich", "src.f1_strat_manager.plan_model", "ChatGPT"),
+        ("chatgpt", "fast", "src.f1_strat_manager.plan_model", "ChatGPT"),
+        ("lmstudio", "fast", "src.strategy.inference.fast", "fast inference"),
+    ],
+)
+def test_missing_inference_support_fails_before_stream(
+    monkeypatch, provider, profile, missing_module, detail
+):
+    pytest.importorskip("src.simulation.replay_engine")
+    from backend.api.v1.endpoints.strategy import router
+    from backend.services.simulation import simulator
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    def unexpected_replay(*args, **kwargs):
+        raise AssertionError("Provider compatibility must be checked before preparing the replay")
+
+    monkeypatch.setenv("F1_LLM_PROVIDER", provider)
+    monkeypatch.setenv("F1_CHATGPT_LOCAL", "1")
+    monkeypatch.setenv("F1_COMPOSE", "0")
+    monkeypatch.setenv("F1_HOST", "127.0.0.1")
+    monkeypatch.setenv("F1_RATE_LIMIT_OFF", "1")
+    monkeypatch.setitem(sys.modules, missing_module, None)
+    monkeypatch.setattr(simulator, "_prepare_replay", unexpected_replay)
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/strategy/simulate",
+            json={"gp": "Melbourne", "driver": "NOR", "team": "McLaren", "profile": profile},
+        )
+
+    assert response.status_code == 503
+    assert response.headers["content-type"] == "application/json"
+    assert detail in response.json()["detail"]
+
+
+@pytest.mark.parametrize("profile", ["rich", "fast"])
+def test_optional_driver2_preserves_simulation_stream(tmp_path, monkeypatch, profile):
     """Run the route and service with one synthetic replay lap."""
     pytest.importorskip("src.simulation.replay_engine")
     from backend.api.v1.endpoints.strategy import router
@@ -63,16 +107,23 @@ def test_optional_driver2_preserves_simulation_stream(tmp_path, monkeypatch):
 
     monkeypatch.setenv("F1_STRAT_DATA_ROOT", str(tmp_path))
     monkeypatch.setenv("F1_RATE_LIMIT_OFF", "1")
-    (tmp_path / "raw" / "2025" / "Melbourne").mkdir(parents=True)
+    monkeypatch.setenv("F1_LLM_PROVIDER", "chatgpt")
+    monkeypatch.setitem(sys.modules, "src.f1_strat_manager.plan_model", None)
+    monkeypatch.setitem(sys.modules, "src.strategy.inference.fast", None)
+    race_dir = tmp_path / "raw" / "2025" / "Melbourne"
+    race_dir.mkdir(parents=True)
+    (race_dir / "laps.parquet").touch()
     lap = {
         "lap_number": 1,
         "driver": {"position": 2, "tyre_life": 1, "lap_time_s": 91.0},
         "rivals": [{"driver": "PIA", "position": 1, "interval_to_driver_s": -1.0}],
     }
-    replay = SimpleNamespace(total_laps=1, replay=lambda: iter([lap]))
+    laps_df = pd.DataFrame({"GP_Name": ["Melbourne"], "Driver": ["NOR"]})
+    rsm = SimpleNamespace(_driver=laps_df)
+    replay = SimpleNamespace(total_laps=1, replay=lambda: iter([lap]), rsm=rsm)
     state = SimpleNamespace(lap=1, position=2, tyre_life=1, compound="MEDIUM", gap_ahead_s=1.0)
     monkeypatch.setattr(simulator, "RaceReplayEngine", lambda *args, **kwargs: replay)
-    monkeypatch.setattr(simulator, "_load_laps_df", lambda year: None)
+    monkeypatch.setattr(simulator, "_load_laps_df", lambda year: laps_df)
     monkeypatch.setattr(simulator, "_build_rcm_feed", lambda *args: (None, None))
     monkeypatch.setattr(simulator, "_local_build_race_state", lambda *args, **kwargs: state)
     monkeypatch.setattr(simulator, "_run_no_llm_path", lambda *args: {"action": "STAY_OUT"})
@@ -88,7 +139,10 @@ def test_optional_driver2_preserves_simulation_stream(tmp_path, monkeypatch):
         for driver2 in ({}, {"driver2": None}, {"driver2": "PIA"}):
             response = client.post(
                 "/api/v1/strategy/simulate",
-                json={"gp": "Melbourne", "driver": "NOR", "team": "McLaren", "no_llm": True}
+                json={
+                    "gp": "Melbourne", "driver": "NOR", "team": "McLaren",
+                    "no_llm": True, "profile": profile,
+                }
                 | driver2,
             )
             assert response.status_code == 200
@@ -100,6 +154,7 @@ def test_optional_driver2_preserves_simulation_stream(tmp_path, monkeypatch):
             ]
             assert [event["type"] for event in events] == ["start", "lap", "summary"]
             assert "driver2" not in events[0]["data"]
+            assert events[0]["data"]["provider"] is None
             assert events[1]["data"]["action"] == "STAY_OUT"
             events[0]["data"].pop("timestamp")
             events[-1]["data"]["timing"].pop("wallclock_s")

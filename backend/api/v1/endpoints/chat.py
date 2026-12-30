@@ -5,28 +5,28 @@ Handles chat requests from frontend and communicates with LM Studio.
 Provides endpoints for health checks, sending messages, and streaming responses.
 """
 
-import json
 import logging
 import uuid
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 
-from anyio import CancelScope, create_task_group
+from anyio import CancelScope
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import iterate_in_threadpool
-from starlette.types import Receive, Scope, Send
 
 from backend.core.config import STRATEGY_PROVIDER_GUIDANCE, ProviderConfigurationError, clamp_max_tokens
 from backend.core.public_errors import INTERNAL_ERROR, PROVIDER_ERROR
 from backend.core.rate_limit import rate_limit
+from backend.core.streaming import DisconnectAwareStreamingResponse, sse_frame
 
 from backend.services.chatbot import chat_engine
 from backend.services.chatbot.llm_service import (
     check_health,
     get_available_models,
     normalize_json_floats,
+    require_chat_provider,
     send_message as lm_send_message,
     stream_http_message as lm_stream_message,
     stream_message as lm_stream_plan_message,
@@ -39,10 +39,13 @@ from backend.services.chatbot.stage_tracker import (
     get_stage,
 )
 from backend.models.chat_models import (
+    ChatModelsResponse,
     ChatRequest,
     ChatResponse,
+    ChatStageResponse,
     HealthResponse,
 )
+from backend.models.http_responses import public_errors, streaming_content
 from backend.models.tool_schemas import ToolMessageRequest, ToolMessageResponse
 
 logger = logging.getLogger(__name__)
@@ -50,7 +53,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 
-@router.get("/health", response_model=HealthResponse)
+@router.get(
+    "/health", operation_id="get_chat_health", response_model=HealthResponse,
+    responses=public_errors(500),
+)
 def health_check():
     """
     Check if LM Studio is accessible and healthy.
@@ -66,7 +72,10 @@ def health_check():
         raise HTTPException(status_code=500, detail=INTERNAL_ERROR) from exc
 
 
-@router.get("/models")
+@router.get(
+    "/models", operation_id="get_chat_models", response_model=ChatModelsResponse,
+    responses=public_errors(503, 500),
+)
 def get_models():
     """
     Get list of available models from LM Studio.
@@ -89,7 +98,9 @@ def get_models():
 
 @router.post(
     "/message",
+    operation_id="send_chat_message",
     response_model=ChatResponse,
+    responses=public_errors(429, 503, 500),
     dependencies=[Depends(rate_limit("chat-message", capacity=10, per_minute=20))],
 )
 def send_chat_message(request: ChatRequest):
@@ -102,6 +113,7 @@ def send_chat_message(request: ChatRequest):
     Returns:
         Complete chat response
     """
+    messages = None
     try:
         # Build messages array with multimodal support for vision models
         messages = build_messages(
@@ -140,14 +152,17 @@ def send_chat_message(request: ChatRequest):
         if request.image:
             logger.warning("Image request failed; retrying without image (%s)", type(exc).__name__)
             try:
-                # Retry with text only
-                messages_text_only = build_messages(
-                    user_message=request.text
-                    + "\n\n[Note: Image was attached but the model couldn't process it]",
-                    image_base64=None,
-                    chat_history=request.chat_history,
-                    context=request.context,
-                )
+                note = "\n\n[Note: Image was attached but the model couldn't process it]"
+                if messages is None:
+                    messages_text_only = build_messages(
+                        user_message=request.text + note,
+                        chat_history=request.chat_history,
+                        context=request.context,
+                    )
+                else:
+                    # Preserve the prepared summary, roles and typed tool evidence.
+                    text = messages[-1]["content"][0]["text"]
+                    messages_text_only = [*messages[:-1], {"role": "user", "content": text + note}]
 
                 response = lm_send_message(
                     messages=messages_text_only,
@@ -176,42 +191,12 @@ def send_chat_message(request: ChatRequest):
         raise HTTPException(status_code=500, detail=INTERNAL_ERROR) from exc
 
 
-class _DisconnectAwareStreamingResponse(StreamingResponse):
-    """Watch for disconnects even while there is no response text to send."""
-
-    def __init__(
-        self,
-        chunks: AsyncGenerator[str, None],
-        *,
-        media_type: str,
-        headers: Mapping[str, str] | None = None,
-    ):
-        super().__init__(chunks, media_type=media_type, headers=headers)
-        self._chunks = chunks
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
-            async with create_task_group() as tasks:
-
-                async def cancel_on_disconnect() -> None:
-                    await self.listen_for_disconnect(receive)
-                    tasks.cancel_scope.cancel()
-
-                tasks.start_soon(cancel_on_disconnect)
-                try:
-                    await self.stream_response(send)
-                except OSError:
-                    # The client may close the socket before the disconnect event arrives.
-                    pass
-                finally:
-                    tasks.cancel_scope.cancel()
-        finally:
-            with CancelScope(shield=True):
-                await self._chunks.aclose()
-
-
 @router.post(
-    "/stream", dependencies=[Depends(rate_limit("chat-stream", capacity=10, per_minute=20))]
+    "/stream",
+    operation_id="stream_chat_message",
+    response_class=StreamingResponse,
+    responses=streaming_content("text/plain") | public_errors(429, 500),
+    dependencies=[Depends(rate_limit("chat-stream", capacity=10, per_minute=20))],
 )
 def stream_chat_message(request: ChatRequest):
     """
@@ -261,7 +246,7 @@ def stream_chat_message(request: ChatRequest):
                 logger.error("Chat stream failed (%s)", type(exc).__name__)
                 yield f"\n\nError: {INTERNAL_ERROR}"
 
-        return _DisconnectAwareStreamingResponse(generate(), media_type="text/plain")
+        return DisconnectAwareStreamingResponse(generate(), media_type="text/plain")
 
     except Exception as exc:
         logger.error("Chat stream initialization failed (%s)", type(exc).__name__)
@@ -282,7 +267,7 @@ def stream_chat_message(request: ChatRequest):
 # ``/chat/query`` endpoint.
 
 
-@router.get("/status")
+@router.get("/status", operation_id="get_chat_status", response_model=ChatStageResponse)
 def chat_status(request_id: str):
     """Return the latest backend stage for *request_id* (smart-spinner poll target).
 
@@ -295,7 +280,9 @@ def chat_status(request_id: str):
 
 @router.post(
     "/tool-message",
+    operation_id="send_chat_tool_message",
     response_model=ToolMessageResponse,
+    responses=public_errors(429, 503),
     dependencies=[Depends(rate_limit("chat-tool-message", capacity=10, per_minute=20))],
 )
 async def tool_message(
@@ -348,6 +335,9 @@ async def tool_message(
 
 @router.post(
     "/tool-message-stream",
+    operation_id="stream_chat_tool_message",
+    response_class=StreamingResponse,
+    responses=streaming_content("text/event-stream") | public_errors(429, 503, 500),
     dependencies=[Depends(rate_limit("chat-tool-stream", capacity=10, per_minute=20))],
 )
 async def tool_message_stream(
@@ -360,9 +350,14 @@ async def tool_message_stream(
     ``stage`` (whenever the backend phase advances), ``tool_result`` (rich
     structured payload that maps to the chat's tool renderers), ``token``
     (LLM text chunks for the live-typing UX), and ``done`` (final marker
-    with provider metadata).  All formatting concerns live in this module;
-    the ``chat_engine`` only produces (event, payload) tuples.
+    with provider metadata or an error). Idle streams send SSE comments
+    every 15 seconds. The ``chat_engine`` produces (event, payload) tuples.
     """
+    try:
+        require_chat_provider()
+    except ProviderConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=STRATEGY_PROVIDER_GUIDANCE) from exc
+
     request_id = x_request_id or str(uuid.uuid4())
 
     async def event_stream() -> AsyncGenerator[str, None]:
@@ -392,18 +387,7 @@ async def tool_message_stream(
         finally:
             clear_stage(request_id)
 
-    return _DisconnectAwareStreamingResponse(
-        event_stream(),
-        media_type="text/event-stream",
-        headers={
-            # Prevent intermediate proxies (nginx, Docker) and the browser
-            # from buffering the stream; the user must see tokens land
-            # incrementally rather than as a single delayed dump.
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    return DisconnectAwareStreamingResponse(event_stream(), media_type="text/event-stream")
 
 
 def _sse(event: str, payload: dict) -> str:
@@ -414,7 +398,4 @@ def _sse(event: str, payload: dict) -> str:
     parser and the network frame simple.  ``ensure_ascii=False`` preserves
     accented characters — chat messages are bilingual.
     """
-    data = json.dumps(
-        normalize_json_floats(payload), default=str, ensure_ascii=False, allow_nan=False
-    )
-    return f"event: {event}\ndata: {data}\n\n"
+    return sse_frame(normalize_json_floats(payload), event=event)

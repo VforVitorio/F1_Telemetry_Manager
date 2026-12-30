@@ -6,6 +6,9 @@ Returns processed GPS coordinates and microsector colors for visualization.
 """
 
 from fastapi import APIRouter, HTTPException, Query
+from backend.models.http_responses import public_errors
+from backend.models.telemetry_responses import CircuitDominationResponse
+from backend.services.telemetry.source import TelemetrySourceUnavailable
 from typing import List
 from backend.services.telemetry_service import get_circuit_domination_data
 import logging
@@ -16,7 +19,12 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/circuit-domination", tags=["telemetry"])
 
 
-@router.get("")
+@router.get(
+    "",
+    operation_id="get_circuit_domination",
+    response_model=CircuitDominationResponse,
+    responses=public_errors(400, 404, 503, 500),
+)
 def get_circuit_domination(
     year: int = Query(..., ge=2018, le=2030, description="Racing season year"),
     gp: str = Query(..., min_length=1, description="Grand Prix name (e.g., 'Spain', 'Belgium')"),
@@ -80,6 +88,8 @@ def get_circuit_domination(
 
         return data
 
+    except TelemetrySourceUnavailable:
+        raise
     except ValueError as exc:
         # Handle expected errors (session not found, no laps, etc.)
         logger.warning("Circuit domination request rejected (%s)", type(exc).__name__)

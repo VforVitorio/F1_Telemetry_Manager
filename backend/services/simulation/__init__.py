@@ -2,18 +2,24 @@
 
 from backend.services.simulation.simulator import (
     ErrorEvent,
+    InvalidLapRange,
     LapDecision,
     RunSummary,
     SimConfig,
+    SimulationDataUnavailable,
+    SimulationNotFound,
     StartEvent,
     simulate_race,
 )
 
 __all__ = [
     "ErrorEvent",
+    "InvalidLapRange",
     "LapDecision",
     "RunSummary",
     "SimConfig",
+    "SimulationDataUnavailable",
+    "SimulationNotFound",
     "StartEvent",
     "simulate_race",
 ]

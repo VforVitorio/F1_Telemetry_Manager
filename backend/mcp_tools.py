@@ -43,7 +43,7 @@ from backend.core.mcp_audit import ToolDispatchAudit
 # Repo-root injection (same pattern as strategy.py)
 # ---------------------------------------------------------------------------
 from backend.core.paths import get_repo_root
-from backend.core.public_errors import TOOL_ERROR
+from backend.core.public_errors import TOOL_ERROR, StrategySelectionNotFound, StrategySelectionUnavailable
 
 _REPO = get_repo_root()
 if str(_REPO) not in sys.path:
@@ -86,253 +86,28 @@ class ToolInputError(ValueError):
     """
 
 
-# Country / alias → canonical GP name mapping (matches the GP_Name column
-# in the featured parquet, which uses circuit / city names).  An LLM with
-# only the schema "Grand Prix name" defaults to the country form
-# ("Australia", "Italy", "Bahrain"), so we normalise here before hitting
-# the data layer.  Keeping it as one map means every MCP tool — and any
-# external MCP client (Claude Desktop, Cursor) — gets the same handling.
-_GP_ALIASES: dict[str, str] = {
-    # Bahrain
-    "bahrain": "Sakhir",
-    "sakhir": "Sakhir",
-    "bahrein": "Sakhir",
-    "baréin": "Sakhir",
-    "barein": "Sakhir",
-    # Saudi Arabia
-    "jeddah": "Jeddah",
-    "saudi": "Jeddah",
-    "saudi arabia": "Jeddah",
-    "arabia saudita": "Jeddah",
-    "arabia": "Jeddah",
-    "yeda": "Jeddah",
-    # Australia
-    "australia": "Melbourne",
-    "melbourne": "Melbourne",
-    # Japan
-    "japan": "Suzuka",
-    "japón": "Suzuka",
-    "japon": "Suzuka",
-    "suzuka": "Suzuka",
-    # China
-    "china": "Shanghai",
-    "shanghai": "Shanghai",
-    # Miami
-    "miami": "Miami",
-    # Imola
-    "imola": "Imola",
-    "emilia": "Imola",
-    "emilia romagna": "Imola",
-    # Monaco
-    "monaco": "Monaco",
-    "mónaco": "Monaco",
-    # Canada
-    "canada": "Montréal",
-    "canadá": "Montréal",
-    "montreal": "Montréal",
-    "montréal": "Montréal",
-    # Spain
-    "spain": "Barcelona",
-    "españa": "Barcelona",
-    "espana": "Barcelona",
-    "barcelona": "Barcelona",
-    "cataluña": "Barcelona",
-    "catalunya": "Barcelona",
-    # Austria
-    "austria": "Spielberg",
-    "spielberg": "Spielberg",
-    "red bull ring": "Spielberg",
-    # Britain
-    "britain": "Silverstone",
-    "great britain": "Silverstone",
-    "gran bretaña": "Silverstone",
-    "gran bretana": "Silverstone",
-    "uk": "Silverstone",
-    "reino unido": "Silverstone",
-    "silverstone": "Silverstone",
-    # Hungary
-    "hungary": "Budapest",
-    "hungría": "Budapest",
-    "hungria": "Budapest",
-    "budapest": "Budapest",
-    # Belgium
-    "belgium": "Spa-Francorchamps",
-    "bélgica": "Spa-Francorchamps",
-    "belgica": "Spa-Francorchamps",
-    "spa": "Spa-Francorchamps",
-    "spa-francorchamps": "Spa-Francorchamps",
-    "francorchamps": "Spa-Francorchamps",
-    # Netherlands
-    "netherlands": "Zandvoort",
-    "países bajos": "Zandvoort",
-    "paises bajos": "Zandvoort",
-    "holanda": "Zandvoort",
-    "zandvoort": "Zandvoort",
-    # Italy
-    "italy": "Monza",
-    "italia": "Monza",
-    "monza": "Monza",
-    # Azerbaijan
-    "azerbaijan": "Baku",
-    "azerbaiyán": "Baku",
-    "azerbaiyan": "Baku",
-    "baku": "Baku",
-    "bakú": "Baku",
-    # Singapore
-    "singapore": "Marina Bay",
-    "singapur": "Marina Bay",
-    "marina bay": "Marina Bay",
-    # United States
-    "united states": "Austin",
-    "austin": "Austin",
-    "cota": "Austin",
-    "estados unidos": "Austin",
-    "usa": "Austin",
-    "us gp": "Austin",
-    # Mexico
-    "mexico": "Mexico City",
-    "méxico": "Mexico City",
-    "mexico city": "Mexico City",
-    "ciudad de méxico": "Mexico City",
-    # Brazil
-    "brazil": "São Paulo",
-    "brasil": "São Paulo",
-    "interlagos": "São Paulo",
-    "sao paulo": "São Paulo",
-    "são paulo": "São Paulo",
-    # Las Vegas
-    "las vegas": "Las Vegas",
-    "vegas": "Las Vegas",
-    # Qatar
-    "qatar": "Lusail",
-    "lusail": "Lusail",
-    "catar": "Lusail",
-    # Abu Dhabi
-    "abu dhabi": "Yas Island",
-    "yas marina": "Yas Island",
-    "yas island": "Yas Island",
-    "uae": "Yas Island",
-}
-
-
-def _normalize_gp_name(gp: str) -> str:
-    """Map a free-form GP name (country / alias) to its canonical city form.
-
-    Exact supported aliases remain valid. Unknown names and path syntax are
-    refused rather than matched by substrings that could erase traversal.
-    """
-    # Reject path syntax before friendly alias normalization can erase it.
-    if not gp or any(char in gp for char in ("/", "\\", ":", "\x00")):
-        raise ToolInputError("Unknown or invalid Grand Prix")
-    lower = gp.strip().lower()
-    if lower in _GP_ALIASES:
-        return _GP_ALIASES[lower]
+def _normalize_gp_name(gp: str, year: int | None = None) -> str:
+    """Resolve a GP using the same allowlist and season aliases as REST."""
     try:
-        return validate_gp_name(gp)
+        return validate_gp_name(gp, year=year)
     except InvalidGPError as exc:
         raise ToolInputError("Unknown or invalid Grand Prix") from exc
 
 
-# 3-letter driver codes for the 2023-2025 grids — matches the Driver
-# column in the featured parquet, which is the only form the agents
-# expect.
-_DRIVER_CODES: set[str] = {
-    "VER",
-    "PER",
-    "LEC",
-    "SAI",
-    "HAM",
-    "RUS",
-    "ANT",
-    "NOR",
-    "PIA",
-    "ALO",
-    "STR",
-    "GAS",
-    "OCO",
-    "DOO",
-    "COL",
-    "ALB",
-    "SAR",
-    "TSU",
-    "RIC",
-    "LAW",
-    "HAD",
-    "BOT",
-    "ZHO",
-    "HUL",
-    "BOR",
-    "MAG",
-    "BEA",
-}
-
-# Surname (lowercase, no diacritics) → 3-letter code.  Lets an LLM that
-# defaults to natural names ("Verstappen", "Max Verstappen", "leclerc")
-# still hit the agents without us forcing it to memorise codes.
-_DRIVER_SURNAMES: dict[str, str] = {
-    "verstappen": "VER",
-    "perez": "PER",
-    "leclerc": "LEC",
-    "sainz": "SAI",
-    "hamilton": "HAM",
-    "russell": "RUS",
-    "antonelli": "ANT",
-    "norris": "NOR",
-    "piastri": "PIA",
-    "alonso": "ALO",
-    "stroll": "STR",
-    "gasly": "GAS",
-    "ocon": "OCO",
-    "doohan": "DOO",
-    "colapinto": "COL",
-    "albon": "ALB",
-    "sargeant": "SAR",
-    "tsunoda": "TSU",
-    "ricciardo": "RIC",
-    "lawson": "LAW",
-    "hadjar": "HAD",
-    "bottas": "BOT",
-    "zhou": "ZHO",
-    "hulkenberg": "HUL",
-    "bortoleto": "BOR",
-    "magnussen": "MAG",
-    "bearman": "BEA",
-}
-
-
-def _normalize_driver_code(driver: str) -> str:
-    """Map a free-form driver name to its canonical 3-letter code.
-
-    Accepts 3-letter codes ("VER", "ver"), surnames ("Verstappen",
-    "leclerc") and full names ("Max Verstappen") — the LLM doesn't have
-    to remember the F1 abbreviation system. Raises :class:`ToolInputError`
-    when nothing matches, instead of guessing.
-
-    The previous fallback took the input's first three letters and matched
-    them against `_DRIVER_CODES` (e.g. "Pereira"[:3] == "PER"), so an LLM
-    typo or an unlisted surname silently resolved to a real but unrelated
-    driver — "Pereira" (nobody on the 2023-2025 grid) became Sergio Perez's
-    code (#442). A driver code that can't be resolved must say so, not guess.
-    """
-    if not driver:
-        raise ToolInputError(
-            "Driver REFUSED — no driver was provided. "
-            f"Valid codes: {', '.join(sorted(_DRIVER_CODES))}."
-        )
-    raw = str(driver).strip()
-    upper = raw.upper()
-    if upper in _DRIVER_CODES:
-        return upper
-    lower = raw.lower()
-    if lower in _DRIVER_SURNAMES:
-        return _DRIVER_SURNAMES[lower]
-    for token in lower.split():
-        if token in _DRIVER_SURNAMES:
-            return _DRIVER_SURNAMES[token]
-    raise ToolInputError(
-        f"Driver REFUSED — {driver!r} is not a recognized 3-letter code or "
-        f"surname. Valid codes: {', '.join(sorted(_DRIVER_CODES))}."
+def _normalize_driver_code(driver: str, year: int = 2025, *, gp: str | None = None) -> str:
+    """Resolve a known driver, using the race roster when the name is shared."""
+    from backend.services.telemetry.historical_metadata import (
+        resolve_driver_code,
+        season_driver_codes,
     )
+
+    code = resolve_driver_code(driver, year, gp=gp) if driver else None
+    if code is None:
+        choices = ", ".join(season_driver_codes(year))
+        raise ToolInputError(
+            f"Driver REFUSED — unknown or ambiguous driver for {year}. Valid codes: {choices}."
+        )
+    return code
 
 
 def _normalize_year(year: Any) -> int:
@@ -409,8 +184,8 @@ def _catch_tool_input_error(fn):
 
             arguments = inspect.signature(fn).bind(*args, **kwargs).arguments
             if "gp" in arguments:
-                gp = _normalize_gp_name(arguments["gp"])
                 year = _normalize_year(arguments.get("year", 2025))
+                gp = _normalize_gp_name(arguments["gp"], year)
                 resolve_race_dir(year, gp)
                 validate_radio_paths(year, gp)
             return fn(*args, **kwargs)
@@ -419,6 +194,8 @@ def _catch_tool_input_error(fn):
         except InvalidGPError:
             return "Unknown GP or unavailable race path."
         except ProviderConfigurationError as exc:
+            raise ToolError(str(exc)) from None
+        except (StrategySelectionNotFound, StrategySelectionUnavailable) as exc:
             raise ToolError(str(exc)) from None
         except Exception as exc:
             logger.warning("MCP tool %s failed (%s)", fn.__name__, type(exc).__name__)
@@ -436,13 +213,15 @@ def _build_lap_state(gp: str, driver: str, lap: int, year: int = 2025) -> dict[s
     predict_situation / predict_pit / analyze_radio / recommend_strategy)
     benefits without having to remember the conversion at the call site.
     """
-    from backend.api.v1.endpoints.strategy import get_lap_state
+    from backend.services.strategy_data import get_lap_state
 
+    year = _normalize_year(year)
+    gp = _normalize_gp_name(gp, year)
     return get_lap_state(
-        gp=_normalize_gp_name(gp),
-        driver=_normalize_driver_code(driver),
+        gp=gp,
+        driver=_normalize_driver_code(driver, year, gp=gp),
         lap=_normalize_lap(lap),
-        year=_normalize_year(year),
+        year=year,
     )
 
 
@@ -454,8 +233,8 @@ def _get_laps_df(year: int = 2025):
 
 
 def _scope_to_race(laps_df, lap_state: dict):
-    """Share the HTTP strategy cutoff without importing parent code at MCP startup."""
-    from backend.api.v1.endpoints.strategy import _scope_to_race as scope_to_race
+    """Apply the shared decision cutoff and weather projection."""
+    from backend.services.strategy_data import _scope_to_race as scope_to_race
 
     return scope_to_race(laps_df, lap_state)
 
@@ -567,14 +346,14 @@ def analyze_radio(gp: str, driver: str, lap: int, year: int = 2025) -> str:
     on available radio transcripts and returns alerts, sentiment, and entities.
     """
     configured_strategy_provider()
-    from backend.api.v1.endpoints.strategy import _get_radio_runner, _rcm_events_for_lap
+    from backend.services.radio_context import _get_radio_runner, _rcm_events_for_lap
     from backend.utils.laps_cache import scope_to_race
     from src.agents.radio_agent import RadioMessage, RCMEvent, run_radio_agent_from_state
 
-    norm_gp = _normalize_gp_name(gp)
-    norm_driver = _normalize_driver_code(driver)
-    norm_lap = _normalize_lap(lap)
     norm_year = _normalize_year(year)
+    norm_gp = _normalize_gp_name(gp, norm_year)
+    norm_driver = _normalize_driver_code(driver, norm_year, gp=norm_gp)
+    norm_lap = _normalize_lap(lap)
 
     base_state = _build_lap_state(norm_gp, norm_driver, norm_lap, norm_year)
     race_laps = scope_to_race(_get_laps_df(norm_year), base_state)
@@ -688,7 +467,7 @@ def recommend_strategy(
 @_catch_tool_input_error
 def list_available_gps(year: int = 2025) -> str:
     """List all Grand Prix events available in the data for a given season."""
-    from backend.api.v1.endpoints.strategy import available_gps
+    from backend.services.strategy_data import available_gps
 
     return _format_result(available_gps(_normalize_year(year)))
 
@@ -697,24 +476,19 @@ def list_available_gps(year: int = 2025) -> str:
 @_catch_tool_input_error
 def list_available_drivers(gp: str, year: int = 2025) -> str:
     """List all drivers that participated in a specific Grand Prix."""
-    from backend.api.v1.endpoints.strategy import available_drivers
+    from backend.services.strategy_data import available_drivers
 
-    return _format_result(available_drivers(_normalize_gp_name(gp), _normalize_year(year)))
+    return _format_result(available_drivers(gp, _normalize_year(year)))
 
 
 @mcp.tool
 @_catch_tool_input_error
 def get_lap_range(gp: str, driver: str, year: int = 2025) -> str:
     """Get the min and max lap numbers available for a driver in a GP."""
-    from backend.api.v1.endpoints.strategy import lap_range
+    from backend.services.strategy_data import lap_range
 
-    return _format_result(
-        lap_range(
-            _normalize_gp_name(gp),
-            _normalize_driver_code(driver),
-            _normalize_year(year),
-        )
-    )
+    year = _normalize_year(year)
+    return _format_result(lap_range(gp, driver, year))
 
 
 # ---------------------------------------------------------------------------

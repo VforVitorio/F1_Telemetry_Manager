@@ -26,7 +26,7 @@ import pytest
 # under test genuinely needs the parent, and it is exercised there.
 pytest.importorskip("src", reason="needs the parent F1-StratLab checkout")
 
-from backend.api.v1.endpoints.strategy import _prev_lap_time_for_row
+from backend.services.strategy_data import _prev_lap_time_for_row
 
 
 def _raw_frame() -> pd.DataFrame:

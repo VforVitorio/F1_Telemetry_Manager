@@ -27,4 +27,4 @@ EXPOSE 8000
 # overrides the listener to 0.0.0.0 for its private network and sets
 # F1_PUBLISH_HOST to the host-published interface; a non-loopback publish
 # requires F1_API_KEY. Shell form expands ${F1_HOST}/${F1_PORT} at runtime.
-CMD uvicorn backend.main:app --host "${F1_HOST:-127.0.0.1}" --port "${F1_PORT:-8000}" --reload
+CMD exec uvicorn backend.main:app --host "${F1_HOST:-127.0.0.1}" --port "${F1_PORT:-8000}"

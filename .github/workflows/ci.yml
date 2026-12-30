@@ -83,6 +83,9 @@ jobs:
       - name: Exercise the mounted boundaries without skips
         run: |
           uv run --frozen --no-sync pytest -v --junitxml=boundary-results.xml \
+            tests/test_api_v1_contracts.py \
+            tests/test_simulation_provider.py::test_missing_inference_support_fails_before_stream \
+            tests/test_simulation_provider.py::test_optional_driver2_preserves_simulation_stream \
             tests/test_router_contracts.py \
             tests/test_security_gp_boundaries.py \
             tests/test_security_public_errors.py \

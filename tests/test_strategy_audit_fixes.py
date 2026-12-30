@@ -82,6 +82,52 @@ def test_normalize_driver_code_still_resolves_real_codes_and_surnames():
     assert _normalize_driver_code("Max Verstappen") == "VER"
 
 
+@pytest.mark.asyncio
+async def test_rest_and_mcp_resolve_driver_names_for_the_requested_race(monkeypatch):
+    from backend.api.v1.endpoints import strategy
+    from backend.mcp_tools import _build_lap_state, mcp
+    from backend.services import strategy_data
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from fastmcp import Client
+
+    laps = pd.DataFrame(
+        {
+            "GP_Name": "Yas Island",
+            "Driver": ["SAI", "SAI", "LEC", "LEC"],
+            "LapNumber": [10, 12, 10, 14],
+            "LapTime_s": 90.0,
+            "Position": [1, 1, 2, 2],
+        }
+    )
+    monkeypatch.setattr(strategy_data, "get_laps_df", lambda _: laps)
+    monkeypatch.setattr(strategy_data, "_get_race_laps_df", lambda *_: None)
+    monkeypatch.setattr(strategy_data, "_read_weather", lambda _: None)
+    app = FastAPI()
+    app.include_router(strategy.router)
+
+    rest = TestClient(app)
+    async with Client(mcp) as mcp_client:
+        for name, code, last_lap in (("Carlos Sainz Jr", "SAI", 12), ("Leclerc", "LEC", 14)):
+            args = {"gp": "Abu Dhabi Grand Prix", "year": 2025, "driver": name}
+            response = rest.get("/strategy/lap-range", params=args)
+            assert response.status_code == 200
+            result = await mcp_client.call_tool("get_lap_range", args)
+            assert json.loads(result.content[0].text) == response.json() == {
+                "min_lap": 10,
+                "max_lap": last_lap,
+            }
+            response = rest.get("/strategy/lap-state", params={**args, "lap": 10})
+            assert response.status_code == 200
+            mcp_state = _build_lap_state(**args, lap=10)
+            assert response.json()["driver"]["driver"] == mcp_state["driver"]["driver"] == code
+
+        assert rest.get(
+            "/strategy/lap-state",
+            params={"gp": "Abu Dhabi", "year": 2025, "driver": "Arthur Leclerc", "lap": 10},
+        ).status_code == 404
+
+
 # ---------------------------------------------------------------------------
 # #465 F5 -- NaN must stay absent (None), never a searchable 0 sentinel
 # ---------------------------------------------------------------------------
@@ -249,7 +295,7 @@ def test_build_lap_state_from_row_nan_tyre_life_stays_none():
 
 @pytest.mark.parametrize("raw_fallback", [False, True])
 def test_lap_state_and_mcp_ignore_future_tyre_age_and_weather(monkeypatch, tmp_path, raw_fallback):
-    from backend.api.v1.endpoints import strategy
+    from backend.services import strategy_data
     from backend.mcp_tools import _build_lap_state
 
     race_dir = tmp_path / "raw" / "2025" / "Lusail"
@@ -279,9 +325,9 @@ def test_lap_state_and_mcp_ignore_future_tyre_age_and_weather(monkeypatch, tmp_p
     )
 
     def snapshot(frame, samples):
-        monkeypatch.setattr(strategy, "get_laps_df", lambda _: None if raw_fallback else frame)
-        monkeypatch.setattr(strategy, "_get_race_laps_df", lambda *_: frame)
-        monkeypatch.setattr(strategy, "_read_weather", lambda _: samples)
+        monkeypatch.setattr(strategy_data, "get_laps_df", lambda _: None if raw_fallback else frame)
+        monkeypatch.setattr(strategy_data, "_get_race_laps_df", lambda *_: frame)
+        monkeypatch.setattr(strategy_data, "_read_weather", lambda _: samples)
         state = get_lap_state("Lusail", "NOR", 10, 2025)
         assert _build_lap_state("Qatar Grand Prix", "Lando Norris", "10", "2025") == state
         return state

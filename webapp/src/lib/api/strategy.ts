@@ -1,11 +1,7 @@
 // Strategy API types + raw-fetch client for the N25-N31 multi-agent pipeline.
 //
-// The strategy endpoints return `{ agent, result: Dict[str, Any] }` — the
-// backend ships no response models, so the generated OpenAPI schema types every
-// body as `unknown`. We hand-write the result shapes here (one place, so every
-// consumer gets real types) and unwrap the envelope. Requests go through a thin
-// raw `fetch` (same base-URL handling as the telemetry client): same-origin via
-// the Vite proxy / nginx, or VITE_API_BASE for a split origin.
+// The strategy client unwraps the API's typed agent/result envelopes. Requests
+// use the Vite or nginx proxy, with VITE_API_BASE available for a split origin.
 //
 // --- WHERE TO CHANGE IF THE BACKEND CONTRACT CHANGES ---
 // backend/api/v1/endpoints/strategy.py   (endpoints + request bodies)
@@ -30,18 +26,18 @@ export interface LapStateDriver {
   team: string
   lap_number: number
   lap_time_s: number
-  position: number
+  position: number | null
   compound: string
   compound_id: number
-  tyre_life: number
+  tyre_life: number | null
   stint: number
   fresh_tyre: boolean
   speed_i1: number
   speed_i2: number
   speed_fl: number
-  speed_st: number
+  speed_st: number | null
   fuel_load: number
-  driver_number: number
+  driver_number: number | null
   sector1_s: number
   sector2_s: number
   sector3_s: number
@@ -58,7 +54,7 @@ export interface LapStateRival {
   position: number
   lap_time_s: number
   compound: string
-  tyre_life: number
+  tyre_life: number | null
   /** Null = no car directly ahead to measure: leading, or the pos-1 car is
    *  not classified this lap. 0 is a REAL measured side-by-side gap, and
    *  keying anything off it branded 1,053 non-leading 2025 laps (#878). */
@@ -70,9 +66,9 @@ export interface LapStateRival {
 }
 
 export interface Weather {
-  air_temp: number
-  track_temp: number
-  humidity: number
+  air_temp: number | null
+  track_temp: number | null
+  humidity: number | null
   rainfall: number
 }
 
@@ -98,7 +94,7 @@ export interface LapState {
 export interface PaceResult {
   lap_time_pred: number
   delta_vs_prev: number
-  delta_vs_median: number
+  delta_vs_median: number | null
   ci_p10: number
   ci_p90: number
   reasoning: string

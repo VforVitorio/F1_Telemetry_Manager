@@ -1,0 +1,1017 @@
+{
+  "circuit_lengths_m": {
+    "austin-1": {
+      "2022": 5513,
+      "2023": 5513,
+      "2024": 5513,
+      "2025": 5513
+    },
+    "bahrain-1": {
+      "2022": 5412,
+      "2023": 5412,
+      "2024": 5412,
+      "2025": 5412
+    },
+    "baku-1": {
+      "2022": 6003,
+      "2023": 6003,
+      "2024": 6003,
+      "2025": 6003
+    },
+    "catalunya-5": {
+      "2022": 4675
+    },
+    "catalunya-6": {
+      "2023": 4657,
+      "2024": 4657,
+      "2025": 4657
+    },
+    "hungaroring-3": {
+      "2022": 4381,
+      "2023": 4381,
+      "2024": 4381,
+      "2025": 4381
+    },
+    "imola-3": {
+      "2022": 4909,
+      "2024": 4909,
+      "2025": 4909
+    },
+    "interlagos-2": {
+      "2022": 4309,
+      "2023": 4309,
+      "2024": 4309,
+      "2025": 4309
+    },
+    "jeddah-1": {
+      "2022": 6174,
+      "2023": 6174,
+      "2024": 6174,
+      "2025": 6174
+    },
+    "las-vegas-1": {
+      "2023": 6201,
+      "2024": 6201,
+      "2025": 6201
+    },
+    "lusail-1": {
+      "2023": 5419,
+      "2024": 5419,
+      "2025": 5419
+    },
+    "marina-bay-3": {
+      "2022": 5063
+    },
+    "marina-bay-4": {
+      "2023": 4940,
+      "2024": 4940,
+      "2025": 4927
+    },
+    "melbourne-2": {
+      "2022": 5278,
+      "2023": 5278,
+      "2024": 5278,
+      "2025": 5278
+    },
+    "mexico-city-3": {
+      "2022": 4304,
+      "2023": 4304,
+      "2024": 4304,
+      "2025": 4304
+    },
+    "miami-1": {
+      "2022": 5412,
+      "2023": 5412,
+      "2024": 5412,
+      "2025": 5412
+    },
+    "monaco-6": {
+      "2022": 3337,
+      "2023": 3337,
+      "2024": 3337,
+      "2025": 3337
+    },
+    "montreal-6": {
+      "2022": 4361,
+      "2023": 4361,
+      "2024": 4361,
+      "2025": 4361
+    },
+    "monza-7": {
+      "2022": 5793,
+      "2023": 5793,
+      "2024": 5793,
+      "2025": 5793
+    },
+    "paul-ricard-3": {
+      "2022": 5842
+    },
+    "shanghai-1": {
+      "2024": 5451,
+      "2025": 5451
+    },
+    "silverstone-8": {
+      "2022": 5891,
+      "2023": 5891,
+      "2024": 5891,
+      "2025": 5891
+    },
+    "spa-francorchamps-4": {
+      "2022": 7004,
+      "2023": 7004,
+      "2024": 7004,
+      "2025": 7004
+    },
+    "spielberg-3": {
+      "2022": 4318,
+      "2023": 4318,
+      "2024": 4318,
+      "2025": 4326
+    },
+    "suzuka-2": {
+      "2022": 5807,
+      "2023": 5807,
+      "2024": 5807,
+      "2025": 5807
+    },
+    "yas-marina-2": {
+      "2022": 5281,
+      "2023": 5281,
+      "2024": 5281,
+      "2025": 5281
+    },
+    "zandvoort-5": {
+      "2022": 4259,
+      "2023": 4259,
+      "2024": 4259,
+      "2025": 4259
+    }
+  },
+  "drivers": {
+    "2022": {
+      "ALB": [
+        "Albon",
+        "Alexander Albon",
+        "Alexander Philippe Albon Ansusinha"
+      ],
+      "ALO": [
+        "Alonso",
+        "Fernando Alonso",
+        "Fernando Alonso Díaz"
+      ],
+      "BOT": [
+        "Bottas",
+        "Valtteri Bottas",
+        "Valtteri Viktor Bottas"
+      ],
+      "DEV": [
+        "De Vries",
+        "Hendrik Johannes Nicasius de Vries",
+        "Nyck de Vries"
+      ],
+      "DOO": [
+        "Doohan",
+        "Jack Doohan",
+        "Jack Michael Doohan"
+      ],
+      "DRU": [
+        "Drugovich",
+        "Felipe Drugovich",
+        "Felipe Drugovich Roncato"
+      ],
+      "FIT": [
+        "Fittipaldi",
+        "Pietro Fittipaldi",
+        "Pietro Fittipaldi da Cruz"
+      ],
+      "GAS": [
+        "Gasly",
+        "Pierre Gasly",
+        "Pierre Jean-Jacques Gasly"
+      ],
+      "GIO": [
+        "Antonio Giovinazzi",
+        "Antonio Maria Giovinazzi",
+        "Giovinazzi"
+      ],
+      "HAM": [
+        "Hamilton",
+        "Lewis Carl Davidson Hamilton",
+        "Lewis Hamilton"
+      ],
+      "HUL": [
+        "Hülkenberg",
+        "Nico Hülkenberg",
+        "Nicolas Hülkenberg"
+      ],
+      "KUB": [
+        "Kubica",
+        "Robert Józef Kubica",
+        "Robert Kubica"
+      ],
+      "LAT": [
+        "Latifi",
+        "Nicholas Daniel Latifi",
+        "Nicholas Latifi"
+      ],
+      "LAW": [
+        "Lawson",
+        "Liam Jared Lawson",
+        "Liam Lawson"
+      ],
+      "LEC": [
+        "Charles Leclerc",
+        "Charles Marc Hervé Perceval Leclerc",
+        "Leclerc"
+      ],
+      "MAG": [
+        "Kevin Jan Magnussen",
+        "Kevin Magnussen",
+        "Magnussen"
+      ],
+      "MSC": [
+        "Mick Schumacher",
+        "Schumacher"
+      ],
+      "NOR": [
+        "Lando Norris",
+        "Norris"
+      ],
+      "OCO": [
+        "Esteban José Jean-Pierre Ocon-Khelfane",
+        "Esteban Ocon",
+        "Ocon"
+      ],
+      "OWA": [
+        "O'Ward",
+        "Patricio O'Ward",
+        "Patricio O'Ward Junco"
+      ],
+      "PAL": [
+        "Palou",
+        "Álex Palou",
+        "Álex Palou Montalbo"
+      ],
+      "PER": [
+        "Pérez",
+        "Sergio Michel Pérez Mendoza",
+        "Sergio Pérez"
+      ],
+      "POU": [
+        "Pourchaire",
+        "Théo Jérôme Julien Pourchaire",
+        "Théo Pourchaire"
+      ],
+      "RIC": [
+        "Daniel Joseph Ricciardo",
+        "Daniel Ricciardo",
+        "Ricciardo"
+      ],
+      "RUS": [
+        "George Russell",
+        "George William Russell",
+        "Russell"
+      ],
+      "SAI": [
+        "Carlos Sainz Jr.",
+        "Carlos Sainz Vázquez de Castro",
+        "Sainz Jr."
+      ],
+      "SAR": [
+        "Logan Hunter Sargeant",
+        "Logan Sargeant",
+        "Sargeant"
+      ],
+      "SHW": [
+        "Robert Mikhailovich Shwartzman",
+        "Robert Shwartzman",
+        "Shwartzman"
+      ],
+      "STR": [
+        "Lance Stroll",
+        "Lance Strulovitch",
+        "Stroll"
+      ],
+      "TSU": [
+        "Tsunoda",
+        "Yuki Tsunoda"
+      ],
+      "VER": [
+        "Max Emilian Verstappen",
+        "Max Verstappen",
+        "Verstappen"
+      ],
+      "VET": [
+        "Sebastian Vettel",
+        "Vettel"
+      ],
+      "VIP": [
+        "Jüri Vips",
+        "Vips"
+      ],
+      "ZHO": [
+        "Guanyu Zhou",
+        "Zhou"
+      ]
+    },
+    "2023": {
+      "ALB": [
+        "Albon",
+        "Alexander Albon",
+        "Alexander Philippe Albon Ansusinha"
+      ],
+      "ALO": [
+        "Alonso",
+        "Fernando Alonso",
+        "Fernando Alonso Díaz"
+      ],
+      "BEA": [
+        "Bearman",
+        "Oliver Bearman",
+        "Oliver James Bearman"
+      ],
+      "BOT": [
+        "Bottas",
+        "Valtteri Bottas",
+        "Valtteri Viktor Bottas"
+      ],
+      "DEN": [
+        "Dennis",
+        "Jake Dennis"
+      ],
+      "DEV": [
+        "De Vries",
+        "Hendrik Johannes Nicasius de Vries",
+        "Nyck de Vries"
+      ],
+      "DOO": [
+        "Doohan",
+        "Jack Doohan",
+        "Jack Michael Doohan"
+      ],
+      "DRU": [
+        "Drugovich",
+        "Felipe Drugovich",
+        "Felipe Drugovich Roncato"
+      ],
+      "GAS": [
+        "Gasly",
+        "Pierre Gasly",
+        "Pierre Jean-Jacques Gasly"
+      ],
+      "HAD": [
+        "Hadjar",
+        "Isack Alexandre Hadjar",
+        "Isack Hadjar"
+      ],
+      "HAM": [
+        "Hamilton",
+        "Lewis Carl Davidson Hamilton",
+        "Lewis Hamilton"
+      ],
+      "HUL": [
+        "Hülkenberg",
+        "Nico Hülkenberg",
+        "Nicolas Hülkenberg"
+      ],
+      "LAW": [
+        "Lawson",
+        "Liam Jared Lawson",
+        "Liam Lawson"
+      ],
+      "LEC": [
+        "Charles Leclerc",
+        "Charles Marc Hervé Perceval Leclerc",
+        "Leclerc"
+      ],
+      "MAG": [
+        "Kevin Jan Magnussen",
+        "Kevin Magnussen",
+        "Magnussen"
+      ],
+      "NOR": [
+        "Lando Norris",
+        "Norris"
+      ],
+      "OCO": [
+        "Esteban José Jean-Pierre Ocon-Khelfane",
+        "Esteban Ocon",
+        "Ocon"
+      ],
+      "OSU": [
+        "O'Sullivan",
+        "Zak O'Sullivan"
+      ],
+      "OWA": [
+        "O'Ward",
+        "Patricio O'Ward",
+        "Patricio O'Ward Junco"
+      ],
+      "PER": [
+        "Pérez",
+        "Sergio Michel Pérez Mendoza",
+        "Sergio Pérez"
+      ],
+      "PIA": [
+        "Oscar Jack Piastri",
+        "Oscar Piastri",
+        "Piastri"
+      ],
+      "POU": [
+        "Pourchaire",
+        "Théo Jérôme Julien Pourchaire",
+        "Théo Pourchaire"
+      ],
+      "RIC": [
+        "Daniel Joseph Ricciardo",
+        "Daniel Ricciardo",
+        "Ricciardo"
+      ],
+      "RUS": [
+        "George Russell",
+        "George William Russell",
+        "Russell"
+      ],
+      "SAI": [
+        "Carlos Sainz Jr.",
+        "Carlos Sainz Vázquez de Castro",
+        "Sainz Jr."
+      ],
+      "SAR": [
+        "Logan Hunter Sargeant",
+        "Logan Sargeant",
+        "Sargeant"
+      ],
+      "SHW": [
+        "Robert Mikhailovich Shwartzman",
+        "Robert Shwartzman",
+        "Shwartzman"
+      ],
+      "STR": [
+        "Lance Stroll",
+        "Lance Strulovitch",
+        "Stroll"
+      ],
+      "TSU": [
+        "Tsunoda",
+        "Yuki Tsunoda"
+      ],
+      "VER": [
+        "Max Emilian Verstappen",
+        "Max Verstappen",
+        "Verstappen"
+      ],
+      "VES": [
+        "Frederik Vesti",
+        "Frederik Vesti Stamm",
+        "Vesti"
+      ],
+      "ZHO": [
+        "Guanyu Zhou",
+        "Zhou"
+      ]
+    },
+    "2024": {
+      "ALB": [
+        "Albon",
+        "Alexander Albon",
+        "Alexander Philippe Albon Ansusinha"
+      ],
+      "ALO": [
+        "Alonso",
+        "Fernando Alonso",
+        "Fernando Alonso Díaz"
+      ],
+      "ANT": [
+        "Andrea Kimi Antonelli",
+        "Antonelli",
+        "Kimi Antonelli"
+      ],
+      "BEA": [
+        "Bearman",
+        "Oliver Bearman",
+        "Oliver James Bearman"
+      ],
+      "BOT": [
+        "Bottas",
+        "Valtteri Bottas",
+        "Valtteri Viktor Bottas"
+      ],
+      "BRO": [
+        "Browning",
+        "Luke Browning"
+      ],
+      "COL": [
+        "Colapinto",
+        "Franco Alejandro Colapinto",
+        "Franco Colapinto"
+      ],
+      "DOO": [
+        "Doohan",
+        "Jack Doohan",
+        "Jack Michael Doohan"
+      ],
+      "DRU": [
+        "Drugovich",
+        "Felipe Drugovich",
+        "Felipe Drugovich Roncato"
+      ],
+      "GAS": [
+        "Gasly",
+        "Pierre Gasly",
+        "Pierre Jean-Jacques Gasly"
+      ],
+      "HAD": [
+        "Hadjar",
+        "Isack Alexandre Hadjar",
+        "Isack Hadjar"
+      ],
+      "HAM": [
+        "Hamilton",
+        "Lewis Carl Davidson Hamilton",
+        "Lewis Hamilton"
+      ],
+      "HIR": [
+        "Hirakawa",
+        "Ryō Hirakawa"
+      ],
+      "HUL": [
+        "Hülkenberg",
+        "Nico Hülkenberg",
+        "Nicolas Hülkenberg"
+      ],
+      "IWA": [
+        "Ayumu Iwasa",
+        "Iwasa"
+      ],
+      "LAW": [
+        "Lawson",
+        "Liam Jared Lawson",
+        "Liam Lawson"
+      ],
+      "LEC": [
+        "Charles Leclerc",
+        "Charles Marc Hervé Perceval Leclerc",
+        "Leclerc"
+      ],
+      "LEL": [
+        "Arthur Leclerc",
+        "Leclerc"
+      ],
+      "MAG": [
+        "Kevin Jan Magnussen",
+        "Kevin Magnussen",
+        "Magnussen"
+      ],
+      "NOR": [
+        "Lando Norris",
+        "Norris"
+      ],
+      "OCO": [
+        "Esteban José Jean-Pierre Ocon-Khelfane",
+        "Esteban Ocon",
+        "Ocon"
+      ],
+      "OWA": [
+        "O'Ward",
+        "Patricio O'Ward",
+        "Patricio O'Ward Junco"
+      ],
+      "PER": [
+        "Pérez",
+        "Sergio Michel Pérez Mendoza",
+        "Sergio Pérez"
+      ],
+      "PIA": [
+        "Oscar Jack Piastri",
+        "Oscar Piastri",
+        "Piastri"
+      ],
+      "RIC": [
+        "Daniel Joseph Ricciardo",
+        "Daniel Ricciardo",
+        "Ricciardo"
+      ],
+      "RUS": [
+        "George Russell",
+        "George William Russell",
+        "Russell"
+      ],
+      "SAI": [
+        "Carlos Sainz Jr.",
+        "Carlos Sainz Vázquez de Castro",
+        "Sainz Jr."
+      ],
+      "SAR": [
+        "Logan Hunter Sargeant",
+        "Logan Sargeant",
+        "Sargeant"
+      ],
+      "SHW": [
+        "Robert Mikhailovich Shwartzman",
+        "Robert Shwartzman",
+        "Shwartzman"
+      ],
+      "STR": [
+        "Lance Stroll",
+        "Lance Strulovitch",
+        "Stroll"
+      ],
+      "TSU": [
+        "Tsunoda",
+        "Yuki Tsunoda"
+      ],
+      "VER": [
+        "Max Emilian Verstappen",
+        "Max Verstappen",
+        "Verstappen"
+      ],
+      "ZHO": [
+        "Guanyu Zhou",
+        "Zhou"
+      ]
+    },
+    "2025": {
+      "ALB": [
+        "Albon",
+        "Alexander Albon",
+        "Alexander Philippe Albon Ansusinha"
+      ],
+      "ALO": [
+        "Alonso",
+        "Fernando Alonso",
+        "Fernando Alonso Díaz"
+      ],
+      "ANT": [
+        "Andrea Kimi Antonelli",
+        "Antonelli",
+        "Kimi Antonelli"
+      ],
+      "ARO": [
+        "Aron",
+        "Paul Aron"
+      ],
+      "BEA": [
+        "Bearman",
+        "Oliver Bearman",
+        "Oliver James Bearman"
+      ],
+      "BEG": [
+        "Beganovic",
+        "Dino Beganovic"
+      ],
+      "BOR": [
+        "Bortoleto",
+        "Gabriel Bortoleto",
+        "Gabriel Lourenzo Bortoleto Oliveira"
+      ],
+      "BRO": [
+        "Browning",
+        "Luke Browning"
+      ],
+      "COL": [
+        "Colapinto",
+        "Franco Alejandro Colapinto",
+        "Franco Colapinto"
+      ],
+      "CRA": [
+        "Carlton Jakston Crawford",
+        "Crawford",
+        "Jak Crawford"
+      ],
+      "DOO": [
+        "Doohan",
+        "Jack Doohan",
+        "Jack Michael Doohan"
+      ],
+      "DRU": [
+        "Drugovich",
+        "Felipe Drugovich",
+        "Felipe Drugovich Roncato"
+      ],
+      "DUN": [
+        "Alexander Dunne",
+        "Dunne"
+      ],
+      "FUO": [
+        "Antonio Fuoco",
+        "Fuoco"
+      ],
+      "GAS": [
+        "Gasly",
+        "Pierre Gasly",
+        "Pierre Jean-Jacques Gasly"
+      ],
+      "HAD": [
+        "Hadjar",
+        "Isack Alexandre Hadjar",
+        "Isack Hadjar"
+      ],
+      "HAM": [
+        "Hamilton",
+        "Lewis Carl Davidson Hamilton",
+        "Lewis Hamilton"
+      ],
+      "HIR": [
+        "Hirakawa",
+        "Ryō Hirakawa"
+      ],
+      "HUL": [
+        "Hülkenberg",
+        "Nico Hülkenberg",
+        "Nicolas Hülkenberg"
+      ],
+      "IWA": [
+        "Ayumu Iwasa",
+        "Iwasa"
+      ],
+      "LAW": [
+        "Lawson",
+        "Liam Jared Lawson",
+        "Liam Lawson"
+      ],
+      "LEC": [
+        "Charles Leclerc",
+        "Charles Marc Hervé Perceval Leclerc",
+        "Leclerc"
+      ],
+      "LEL": [
+        "Arthur Leclerc",
+        "Leclerc"
+      ],
+      "LIN": [
+        "Arvid Anand Olof Lindblad",
+        "Arvid Lindblad",
+        "Lindblad"
+      ],
+      "MAR": [
+        "Martins",
+        "Victor Martins"
+      ],
+      "NOR": [
+        "Lando Norris",
+        "Norris"
+      ],
+      "OCO": [
+        "Esteban José Jean-Pierre Ocon-Khelfane",
+        "Esteban Ocon",
+        "Ocon"
+      ],
+      "OWA": [
+        "O'Ward",
+        "Patricio O'Ward",
+        "Patricio O'Ward Junco"
+      ],
+      "PIA": [
+        "Oscar Jack Piastri",
+        "Oscar Piastri",
+        "Piastri"
+      ],
+      "RUS": [
+        "George Russell",
+        "George William Russell",
+        "Russell"
+      ],
+      "SAI": [
+        "Carlos Sainz Jr.",
+        "Carlos Sainz Vázquez de Castro",
+        "Sainz Jr."
+      ],
+      "SHI": [
+        "Cian Shields",
+        "Shields"
+      ],
+      "STR": [
+        "Lance Stroll",
+        "Lance Strulovitch",
+        "Stroll"
+      ],
+      "TSU": [
+        "Tsunoda",
+        "Yuki Tsunoda"
+      ],
+      "VER": [
+        "Max Emilian Verstappen",
+        "Max Verstappen",
+        "Verstappen"
+      ],
+      "VES": [
+        "Frederik Vesti",
+        "Frederik Vesti Stamm",
+        "Vesti"
+      ]
+    }
+  },
+  "events": {
+    "2022": {
+      "Abu Dhabi Grand Prix": "yas-marina-2",
+      "Australian Grand Prix": "melbourne-2",
+      "Austrian Grand Prix": "spielberg-3",
+      "Azerbaijan Grand Prix": "baku-1",
+      "Bahrain Grand Prix": "bahrain-1",
+      "Belgian Grand Prix": "spa-francorchamps-4",
+      "British Grand Prix": "silverstone-8",
+      "Canadian Grand Prix": "montreal-6",
+      "Dutch Grand Prix": "zandvoort-5",
+      "Emilia Romagna Grand Prix": "imola-3",
+      "French Grand Prix": "paul-ricard-3",
+      "Hungarian Grand Prix": "hungaroring-3",
+      "Italian Grand Prix": "monza-7",
+      "Japanese Grand Prix": "suzuka-2",
+      "Mexico City Grand Prix": "mexico-city-3",
+      "Miami Grand Prix": "miami-1",
+      "Monaco Grand Prix": "monaco-6",
+      "Saudi Arabian Grand Prix": "jeddah-1",
+      "Singapore Grand Prix": "marina-bay-3",
+      "Spanish Grand Prix": "catalunya-5",
+      "São Paulo Grand Prix": "interlagos-2",
+      "United States Grand Prix": "austin-1"
+    },
+    "2023": {
+      "Abu Dhabi Grand Prix": "yas-marina-2",
+      "Australian Grand Prix": "melbourne-2",
+      "Austrian Grand Prix": "spielberg-3",
+      "Azerbaijan Grand Prix": "baku-1",
+      "Bahrain Grand Prix": "bahrain-1",
+      "Belgian Grand Prix": "spa-francorchamps-4",
+      "British Grand Prix": "silverstone-8",
+      "Canadian Grand Prix": "montreal-6",
+      "Dutch Grand Prix": "zandvoort-5",
+      "Hungarian Grand Prix": "hungaroring-3",
+      "Italian Grand Prix": "monza-7",
+      "Japanese Grand Prix": "suzuka-2",
+      "Las Vegas Grand Prix": "las-vegas-1",
+      "Mexico City Grand Prix": "mexico-city-3",
+      "Miami Grand Prix": "miami-1",
+      "Monaco Grand Prix": "monaco-6",
+      "Qatar Grand Prix": "lusail-1",
+      "Saudi Arabian Grand Prix": "jeddah-1",
+      "Singapore Grand Prix": "marina-bay-4",
+      "Spanish Grand Prix": "catalunya-6",
+      "São Paulo Grand Prix": "interlagos-2",
+      "United States Grand Prix": "austin-1"
+    },
+    "2024": {
+      "Abu Dhabi Grand Prix": "yas-marina-2",
+      "Australian Grand Prix": "melbourne-2",
+      "Austrian Grand Prix": "spielberg-3",
+      "Azerbaijan Grand Prix": "baku-1",
+      "Bahrain Grand Prix": "bahrain-1",
+      "Belgian Grand Prix": "spa-francorchamps-4",
+      "British Grand Prix": "silverstone-8",
+      "Canadian Grand Prix": "montreal-6",
+      "Chinese Grand Prix": "shanghai-1",
+      "Dutch Grand Prix": "zandvoort-5",
+      "Emilia Romagna Grand Prix": "imola-3",
+      "Hungarian Grand Prix": "hungaroring-3",
+      "Italian Grand Prix": "monza-7",
+      "Japanese Grand Prix": "suzuka-2",
+      "Las Vegas Grand Prix": "las-vegas-1",
+      "Mexico City Grand Prix": "mexico-city-3",
+      "Miami Grand Prix": "miami-1",
+      "Monaco Grand Prix": "monaco-6",
+      "Qatar Grand Prix": "lusail-1",
+      "Saudi Arabian Grand Prix": "jeddah-1",
+      "Singapore Grand Prix": "marina-bay-4",
+      "Spanish Grand Prix": "catalunya-6",
+      "São Paulo Grand Prix": "interlagos-2",
+      "United States Grand Prix": "austin-1"
+    },
+    "2025": {
+      "Abu Dhabi Grand Prix": "yas-marina-2",
+      "Australian Grand Prix": "melbourne-2",
+      "Austrian Grand Prix": "spielberg-3",
+      "Azerbaijan Grand Prix": "baku-1",
+      "Bahrain Grand Prix": "bahrain-1",
+      "Belgian Grand Prix": "spa-francorchamps-4",
+      "British Grand Prix": "silverstone-8",
+      "Canadian Grand Prix": "montreal-6",
+      "Chinese Grand Prix": "shanghai-1",
+      "Dutch Grand Prix": "zandvoort-5",
+      "Emilia Romagna Grand Prix": "imola-3",
+      "Hungarian Grand Prix": "hungaroring-3",
+      "Italian Grand Prix": "monza-7",
+      "Japanese Grand Prix": "suzuka-2",
+      "Las Vegas Grand Prix": "las-vegas-1",
+      "Mexico City Grand Prix": "mexico-city-3",
+      "Miami Grand Prix": "miami-1",
+      "Monaco Grand Prix": "monaco-6",
+      "Qatar Grand Prix": "lusail-1",
+      "Saudi Arabian Grand Prix": "jeddah-1",
+      "Singapore Grand Prix": "marina-bay-4",
+      "Spanish Grand Prix": "catalunya-6",
+      "São Paulo Grand Prix": "interlagos-2",
+      "United States Grand Prix": "austin-1"
+    }
+  },
+  "scheduled_laps": {
+    "2022": {
+      "Abu Dhabi Grand Prix": 58,
+      "Australian Grand Prix": 58,
+      "Austrian Grand Prix": 71,
+      "Azerbaijan Grand Prix": 51,
+      "Bahrain Grand Prix": 57,
+      "Belgian Grand Prix": 44,
+      "British Grand Prix": 52,
+      "Canadian Grand Prix": 70,
+      "Dutch Grand Prix": 72,
+      "Emilia Romagna Grand Prix": 63,
+      "French Grand Prix": 53,
+      "Hungarian Grand Prix": 70,
+      "Italian Grand Prix": 53,
+      "Japanese Grand Prix": 53,
+      "Mexico City Grand Prix": 71,
+      "Miami Grand Prix": 57,
+      "Monaco Grand Prix": 78,
+      "Saudi Arabian Grand Prix": 50,
+      "Singapore Grand Prix": 61,
+      "Spanish Grand Prix": 66,
+      "São Paulo Grand Prix": 71,
+      "United States Grand Prix": 56
+    },
+    "2023": {
+      "Abu Dhabi Grand Prix": 58,
+      "Australian Grand Prix": 58,
+      "Austrian Grand Prix": 71,
+      "Azerbaijan Grand Prix": 51,
+      "Bahrain Grand Prix": 57,
+      "Belgian Grand Prix": 44,
+      "British Grand Prix": 52,
+      "Canadian Grand Prix": 70,
+      "Dutch Grand Prix": 72,
+      "Hungarian Grand Prix": 70,
+      "Italian Grand Prix": 53,
+      "Japanese Grand Prix": 53,
+      "Las Vegas Grand Prix": 50,
+      "Mexico City Grand Prix": 71,
+      "Miami Grand Prix": 57,
+      "Monaco Grand Prix": 78,
+      "Qatar Grand Prix": 57,
+      "Saudi Arabian Grand Prix": 50,
+      "Singapore Grand Prix": 62,
+      "Spanish Grand Prix": 66,
+      "São Paulo Grand Prix": 71,
+      "United States Grand Prix": 56
+    },
+    "2024": {
+      "Abu Dhabi Grand Prix": 58,
+      "Australian Grand Prix": 58,
+      "Austrian Grand Prix": 71,
+      "Azerbaijan Grand Prix": 51,
+      "Bahrain Grand Prix": 57,
+      "Belgian Grand Prix": 44,
+      "British Grand Prix": 52,
+      "Canadian Grand Prix": 70,
+      "Chinese Grand Prix": 56,
+      "Dutch Grand Prix": 72,
+      "Emilia Romagna Grand Prix": 63,
+      "Hungarian Grand Prix": 70,
+      "Italian Grand Prix": 53,
+      "Japanese Grand Prix": 53,
+      "Las Vegas Grand Prix": 50,
+      "Mexico City Grand Prix": 71,
+      "Miami Grand Prix": 57,
+      "Monaco Grand Prix": 78,
+      "Qatar Grand Prix": 57,
+      "Saudi Arabian Grand Prix": 50,
+      "Singapore Grand Prix": 62,
+      "Spanish Grand Prix": 66,
+      "São Paulo Grand Prix": 71,
+      "United States Grand Prix": 56
+    },
+    "2025": {
+      "Abu Dhabi Grand Prix": 58,
+      "Australian Grand Prix": 58,
+      "Austrian Grand Prix": 71,
+      "Azerbaijan Grand Prix": 51,
+      "Bahrain Grand Prix": 57,
+      "Belgian Grand Prix": 44,
+      "British Grand Prix": 52,
+      "Canadian Grand Prix": 70,
+      "Chinese Grand Prix": 56,
+      "Dutch Grand Prix": 72,
+      "Emilia Romagna Grand Prix": 63,
+      "Hungarian Grand Prix": 70,
+      "Italian Grand Prix": 53,
+      "Japanese Grand Prix": 53,
+      "Las Vegas Grand Prix": 50,
+      "Mexico City Grand Prix": 71,
+      "Miami Grand Prix": 57,
+      "Monaco Grand Prix": 78,
+      "Qatar Grand Prix": 57,
+      "Saudi Arabian Grand Prix": 50,
+      "Singapore Grand Prix": 62,
+      "Spanish Grand Prix": 66,
+      "São Paulo Grand Prix": 71,
+      "United States Grand Prix": 56
+    }
+  },
+  "source": {
+    "archive_sha256": "4507ecb6ccdaba59a65432bcf2645bee9473a5d7ee04e70295c420a57a353780",
+    "attribution": "F1DB and its contributors",
+    "changes": "Selected 2022–2025 entrants, layout lengths and scheduled race laps.",
+    "license": "https://creativecommons.org/licenses/by/4.0/",
+    "release": "v2026.23.0",
+    "schedule_verification_url": "https://www.formula1.com/en/racing"
+  }
+}

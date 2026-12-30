@@ -24,7 +24,7 @@ if not os.getenv("F1_BOUNDARY_FULL"):
 from backend.api.v1.endpoints import circuit_domination, comparison, strategy
 from backend.core.gp_paths import InvalidGPError, resolve_race_dir, resolve_radio_slug
 from backend.core.public_errors import DATA_ERROR, INTERNAL_ERROR, PROVIDER_ERROR
-from backend.services import telemetry_service
+from backend.services import radio_context, strategy_data, telemetry_service
 from backend.services.simulation import simulator
 
 from tests.sse_utils import parse_sse
@@ -78,7 +78,7 @@ def test_rejected_gp_never_enters_loaders(gp, mounted_client, monkeypatch):
     with pytest.raises(InvalidGPError):
         list(simulator.simulate_race(simulator.SimConfig(2025, gp, "NOR", "McLaren", no_llm=True)))
     with pytest.raises(InvalidGPError):
-        strategy._get_race_laps_df(2025, gp)
+        strategy_data._get_race_laps_df(2025, gp)
     assert not entered
 
 
@@ -322,7 +322,7 @@ def test_mounted_mcp_errors(mcp_path, mounted_client, monkeypatch, caplog):
     def fail(*args, **kwargs):
         raise FileNotFoundError(MARKER)
 
-    monkeypatch.setattr(strategy, "get_lap_state", fail)
+    monkeypatch.setattr(strategy_data, "get_lap_state", fail)
     headers = {"Accept": "application/json, text/event-stream"}
     response = mounted_client.post(
         mcp_path,
@@ -378,11 +378,13 @@ def test_simulation_profile_selection(mounted_client, monkeypatch):
 
     seen = []
 
-    def observe(config, provider):
+    def observe(config, provider, _replay, _stop, *, is_terminal_plan_error):
+        assert is_terminal_plan_error is None
         seen.append((config.profile, config.no_llm, provider))
-        return iter(())
+        yield {"type": "start", "data": {"provider": provider}}
 
     monkeypatch.setenv("F1_LLM_PROVIDER", "lmstudio")
+    monkeypatch.setattr(simulator, "_prepare_replay", lambda _config: None)
     monkeypatch.setattr(simulator, "_simulate_race", observe)
     url = "/api/v1/strategy/simulate"
     args = {"gp": "Melbourne", "driver": "NOR", "team": "McLaren"}
@@ -411,15 +413,9 @@ def test_simulation_setup_failure_safe(mounted_client, monkeypatch, caplog):
         "/api/v1/strategy/simulate",
         json={"gp": "Melbourne", "driver": "NOR", "team": "McLaren", "no_llm": True},
     )
-    assert response.status_code == 200
-    assert response.headers["content-type"].split(";")[0] == "text/event-stream"
-    assert response.text.endswith("\n\n")
-    lines = response.text.removesuffix("\n\n").split("\n")
-    assert len(lines) == 1
-    assert lines[0].startswith("data: {") and lines[0].endswith("}")
-    frames = parse_sse(response.text)
-    assert frames == [(None, {"type": "error", "data": {"lap": 0, "message": INTERNAL_ERROR}})]
-    assert type(frames[0][1]["data"]["lap"]) is int
+    assert response.status_code == 503
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {"detail": DATA_ERROR}
     assert MARKER.split()[0] not in response.text
     assert MARKER not in caplog.text
     assert "FileNotFoundError" in caplog.text
@@ -471,7 +467,7 @@ def test_llm_simulation_rejects_configuration_before_setup(
         monkeypatch.delenv("F1_LLM_PROVIDER", raising=False)
     else:
         monkeypatch.setenv("F1_LLM_PROVIDER", configured)
-    monkeypatch.setattr(strategy, "_resolve_race_dir", forbidden)
+    monkeypatch.setattr(simulator, "_prepare_replay", forbidden)
     payload = {"gp": "Melbourne", "driver": "NOR", "team": "McLaren", "provider": "openai"}
 
     response = mounted_client.post("/api/v1/strategy/simulate", json=payload)
@@ -634,7 +630,7 @@ def test_radio_link_escape_before_any_loader(
     response = mounted_client.get("/api/v1/strategy/radio-laps", params={"gp": "Australia"})
     assert response.status_code == 400
     with pytest.raises(InvalidGPError):
-        strategy._get_radio_runner(2025, "Australia", pd.DataFrame())
+        radio_context._get_radio_runner(2025, "Australia", pd.DataFrame())
     assert not entered
 
 

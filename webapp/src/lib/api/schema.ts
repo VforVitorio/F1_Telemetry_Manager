@@ -12,7 +12,7 @@ export interface paths {
       cookie?: never
     }
     /** Get Telemetry Data */
-    get: operations['get_telemetry_data_api_v1_telemetry_data_get']
+    get: operations['get_telemetry_data']
     put?: never
     post?: never
     delete?: never
@@ -39,7 +39,7 @@ export interface paths {
      *     session is already loaded and the charts fall in instead of hanging.
      *     Returns 202 immediately; the load runs after the response is sent.
      */
-    post: operations['prewarm_api_v1_telemetry_prewarm_post']
+    post: operations['prewarm_telemetry']
     delete?: never
     options?: never
     head?: never
@@ -57,7 +57,7 @@ export interface paths {
      * Get Gps
      * @description Get available Grand Prix events for a specific year.
      */
-    get: operations['get_gps_api_v1_telemetry_gps_get']
+    get: operations['get_telemetry_gps']
     put?: never
     post?: never
     delete?: never
@@ -77,7 +77,7 @@ export interface paths {
      * Get Sessions
      * @description Get available sessions for a specific Grand Prix.
      */
-    get: operations['get_sessions_api_v1_telemetry_sessions_get']
+    get: operations['get_telemetry_sessions']
     put?: never
     post?: never
     delete?: never
@@ -97,7 +97,7 @@ export interface paths {
      * Get Drivers
      * @description Get available drivers for a specific session.
      */
-    get: operations['get_drivers_api_v1_telemetry_drivers_get']
+    get: operations['get_telemetry_drivers']
     put?: never
     post?: never
     delete?: never
@@ -115,7 +115,7 @@ export interface paths {
     }
     /**
      * Lap-time series for one or more drivers (pace comparison chart)
-     * @description Use this tool when the user wants a CHART of lap times across a stint or race — pace evolution, who was faster lap-by-lap, tyre-life effects on lap time.  Accepts one driver (single trace) or several comma-separated codes (overlay).  Returns the full lap-time list per driver; the frontend renders a Plotly line chart inline.  Prefer this over predict_pace for historical pace comparison; use predict_pace only when the user asks to FORECAST a future race lap.
+     * @description Use this tool when the user wants a CHART of lap times across a stint or race — pace evolution, who was faster lap-by-lap, tyre-life effects on lap time.  Accepts one driver (single trace) or several comma-separated codes (overlay).  Returns the timed laps per driver with independent is_valid and is_personal_best flags; invalid laps remain available for the chart. Prefer this over predict_pace for historical pace comparison; use predict_pace only when the user asks to FORECAST a future race lap.
      */
     get: operations['get_lap_times']
     put?: never
@@ -204,7 +204,7 @@ export interface paths {
      *     GET /api/v1/circuit-domination?year=2024&gp=Spain&session=Q&drivers=VER,LEC
      *     ```
      */
-    get: operations['get_circuit_domination_api_v1_circuit_domination_get']
+    get: operations['get_circuit_domination']
     put?: never
     post?: never
     delete?: never
@@ -247,7 +247,7 @@ export interface paths {
      *     Returns:
      *         Health status information
      */
-    get: operations['health_check_api_v1_chat_health_get']
+    get: operations['get_chat_health']
     put?: never
     post?: never
     delete?: never
@@ -270,7 +270,7 @@ export interface paths {
      *     Returns:
      *         List of model names
      */
-    get: operations['get_models_api_v1_chat_models_get']
+    get: operations['get_chat_models']
     put?: never
     post?: never
     delete?: never
@@ -298,7 +298,7 @@ export interface paths {
      *     Returns:
      *         Complete chat response
      */
-    post: operations['send_chat_message_api_v1_chat_message_post']
+    post: operations['send_chat_message']
     delete?: never
     options?: never
     head?: never
@@ -324,7 +324,7 @@ export interface paths {
      *     Returns:
      *         Streaming response with text chunks
      */
-    post: operations['stream_chat_message_api_v1_chat_stream_post']
+    post: operations['stream_chat_message']
     delete?: never
     options?: never
     head?: never
@@ -346,7 +346,7 @@ export interface paths {
      *     flight so the spinner label can mirror the real backend stage instead
      *     of rotating fake placeholders.
      */
-    get: operations['chat_status_api_v1_chat_status_get']
+    get: operations['get_chat_status']
     put?: never
     post?: never
     delete?: never
@@ -374,7 +374,7 @@ export interface paths {
      *     the frontend's smart-spinner poll target (``/chat/status``) keeps
      *     working even for non-streaming consumers.
      */
-    post: operations['tool_message_api_v1_chat_tool_message_post']
+    post: operations['send_chat_tool_message']
     delete?: never
     options?: never
     head?: never
@@ -398,10 +398,10 @@ export interface paths {
      *     ``stage`` (whenever the backend phase advances), ``tool_result`` (rich
      *     structured payload that maps to the chat's tool renderers), ``token``
      *     (LLM text chunks for the live-typing UX), and ``done`` (final marker
-     *     with provider metadata).  All formatting concerns live in this module;
-     *     the ``chat_engine`` only produces (event, payload) tuples.
+     *     with provider metadata or an error). Idle streams send SSE comments
+     *     every 15 seconds. The ``chat_engine`` produces (event, payload) tuples.
      */
-    post: operations['tool_message_stream_api_v1_chat_tool_message_stream_post']
+    post: operations['stream_chat_tool_message']
     delete?: never
     options?: never
     head?: never
@@ -415,11 +415,8 @@ export interface paths {
       path?: never
       cookie?: never
     }
-    /**
-     * Available Gps
-     * @description Return the list of GP names available in the featured parquet.
-     */
-    get: operations['available_gps_api_v1_strategy_available_gps_get']
+    /** Available Gps */
+    get: operations['available_strategy_gps']
     put?: never
     post?: never
     delete?: never
@@ -435,11 +432,8 @@ export interface paths {
       path?: never
       cookie?: never
     }
-    /**
-     * Available Drivers
-     * @description Return driver codes for a specific GP in the featured parquet.
-     */
-    get: operations['available_drivers_api_v1_strategy_available_drivers_get']
+    /** Available Drivers */
+    get: operations['available_strategy_drivers']
     put?: never
     post?: never
     delete?: never
@@ -455,11 +449,8 @@ export interface paths {
       path?: never
       cookie?: never
     }
-    /**
-     * Lap Range
-     * @description Return the min/max lap numbers for a driver in a GP.
-     */
-    get: operations['lap_range_api_v1_strategy_lap_range_get']
+    /** Lap Range */
+    get: operations['get_strategy_lap_range']
     put?: never
     post?: never
     delete?: never
@@ -477,28 +468,9 @@ export interface paths {
     }
     /**
      * Get Lap State
-     * @description Build a lap_state dict for one (gp, driver, lap), agent-ready either way.
-     *
-     *     Reads the featured parquet first; when that lap was dropped from it
-     *     (Safety Car / pit / out lap), falls back to the raw per-race parquet so any
-     *     lap is runnable, exactly like the arcade replay. Both paths return the same
-     *     shape, and any agent endpoint accepts it.
-     *
-     *     It is NOT field-identical to RaceStateManager.get_lap_state(), and this
-     *     docstring used to claim it was. Measured on Lusail 2025 lap 30, the manager
-     *     additionally emits gap_to_leader_s / track_status / is_in_lap / is_out_lap
-     *     on the driver and gap_to_leader_s / speed_st / stint on each rival, while
-     *     this producer adds driver_number and gap_ahead_s to both; weather.rainfall
-     *     is coerced to int here and left None there when the reading is absent.
-     *
-     *     The distinction matters because a key this producer omits is not read as
-     *     "unknown" downstream, it is read as its falsy default. That is how
-     *     is_pitting went missing here and made OVERCUT permanently ineligible on
-     *     this path while every other surface could reach it. Before adding a
-     *     consumer, check the field against both producers rather than assuming
-     *     parity.
+     * @description Return the shared historical lap snapshot used for strategy inference.
      */
-    get: operations['get_lap_state_api_v1_strategy_lap_state_get']
+    get: operations['get_strategy_lap_state']
     put?: never
     post?: never
     delete?: never
@@ -520,7 +492,7 @@ export interface paths {
      * Predict Pace
      * @description Run the Pace Agent (N25) for a single lap.
      */
-    post: operations['predict_pace_api_v1_strategy_pace_post']
+    post: operations['predict_pace']
     delete?: never
     options?: never
     head?: never
@@ -540,7 +512,7 @@ export interface paths {
      * Predict Pace Range
      * @description Run Pace Agent across a lap range and return actual vs predicted.
      */
-    post: operations['predict_pace_range_api_v1_strategy_pace_range_post']
+    post: operations['predict_pace_range']
     delete?: never
     options?: never
     head?: never
@@ -569,7 +541,7 @@ export interface paths {
      *     The tire agent is set up once (its `laps_df`/`session_meta`), then only the
      *     cheap deterministic predict path runs per lap — no per-lap MC Dropout.
      */
-    post: operations['predict_tire_range_api_v1_strategy_tire_range_post']
+    post: operations['predict_tire_range']
     delete?: never
     options?: never
     head?: never
@@ -589,7 +561,7 @@ export interface paths {
      * Predict Tire
      * @description Run the Tire Agent (N26) for a single lap.
      */
-    post: operations['predict_tire_api_v1_strategy_tire_post']
+    post: operations['predict_tire']
     delete?: never
     options?: never
     head?: never
@@ -609,7 +581,7 @@ export interface paths {
      * Predict Situation
      * @description Run the Race Situation Agent (N27) for a single lap.
      */
-    post: operations['predict_situation_api_v1_strategy_situation_post']
+    post: operations['predict_situation']
     delete?: never
     options?: never
     head?: never
@@ -629,7 +601,7 @@ export interface paths {
      * Predict Pit
      * @description Run the Pit Strategy Agent (N28) for a single lap.
      */
-    post: operations['predict_pit_api_v1_strategy_pit_post']
+    post: operations['predict_pit']
     delete?: never
     options?: never
     head?: never
@@ -649,7 +621,7 @@ export interface paths {
      * Analyze Radio
      * @description Run the Radio Agent (N29) for a single lap.
      */
-    post: operations['analyze_radio_api_v1_strategy_radio_post']
+    post: operations['analyze_radio']
     delete?: never
     options?: never
     head?: never
@@ -669,7 +641,7 @@ export interface paths {
      * Query Rag
      * @description Run the RAG Agent (N30) to answer a regulation question.
      */
-    post: operations['query_rag_api_v1_strategy_rag_post']
+    post: operations['query_regulations']
     delete?: never
     options?: never
     head?: never
@@ -689,7 +661,7 @@ export interface paths {
      * Recommend Strategy
      * @description Run the full Strategy Orchestrator (N31) for a single lap.
      */
-    post: operations['recommend_strategy_api_v1_strategy_recommend_post']
+    post: operations['recommend_strategy']
     delete?: never
     options?: never
     head?: never
@@ -707,7 +679,7 @@ export interface paths {
      * Radio Available Gps
      * @description Return GP names that have a radio corpus for the given year.
      */
-    get: operations['radio_available_gps_api_v1_strategy_radio_available_gps_get']
+    get: operations['get_radio_gps']
     put?: never
     post?: never
     delete?: never
@@ -730,7 +702,7 @@ export interface paths {
      *     If *driver* is provided (3-letter code, e.g. 'VER'), only that driver's
      *     laps are returned.  Otherwise all drivers with radio are listed.
      */
-    get: operations['radio_laps_api_v1_strategy_radio_laps_get']
+    get: operations['get_radio_laps']
     put?: never
     post?: never
     delete?: never
@@ -750,7 +722,7 @@ export interface paths {
      * Radio Transcript
      * @description Return the transcript text for a specific driver/lap radio message.
      */
-    get: operations['radio_transcript_api_v1_strategy_radio_transcript_get']
+    get: operations['get_radio_transcripts']
     put?: never
     post?: never
     delete?: never
@@ -773,12 +745,32 @@ export interface paths {
      * @description Stream per-lap strategy decisions as Server-Sent Events.
      *
      *     Each event is a JSON blob in the ``data: ...\n\n`` SSE frame format. The
-     *     stream begins with a single ``start`` event, then emits one ``lap`` (or
-     *     ``error``) event per processed lap, and closes with a ``summary``. A
-     *     heartbeat comment is sent every 15 lap events so long runs survive proxy
-     *     idle timeouts.
+     *     stream starts with ``start``, emits one ``lap`` (or ``error``) per processed
+     *     lap, and closes with a ``summary`` on completion. Idle streams send SSE
+     *     comments every 15 seconds. A fatal runtime failure closes the stream
+     *     with an ``error`` frame whose lap is 0.
      */
-    post: operations['simulate_api_v1_strategy_simulate_post']
+    post: operations['simulate_strategy']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/strategy/warmup': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Warmup
+     * @description Prepare a replay and load local weights in the worker thread.
+     */
+    post: operations['warmup_strategy']
     delete?: never
     options?: never
     head?: never
@@ -793,7 +785,7 @@ export interface paths {
       cookie?: never
     }
     /** Root */
-    get: operations['root__get']
+    get: operations['get_service_info']
     put?: never
     post?: never
     delete?: never
@@ -813,7 +805,7 @@ export interface paths {
      * Health
      * @description Unauthenticated liveness probe (open path — see core/auth.py OPEN_PATHS).
      */
-    get: operations['health_health_get']
+    get: operations['get_service_health']
     put?: never
     post?: never
     delete?: never
@@ -826,6 +818,14 @@ export interface paths {
 export type webhooks = Record<string, never>
 export interface components {
   schemas: {
+    /**
+     * ChatModelsResponse
+     * @description Model names currently offered by the configured provider.
+     */
+    ChatModelsResponse: {
+      /** Models */
+      models: string[]
+    }
     /**
      * ChatRequest
      * @description Request model for chat messages.
@@ -871,11 +871,141 @@ export interface components {
       tokens_used?: number | null
     }
     /**
+     * ChatStageResponse
+     * @description Current stage for a legacy request-ID status poll.
+     */
+    ChatStageResponse: {
+      /** Stage */
+      stage: string
+    }
+    /**
+     * CircuitDominationResponse
+     * @description Circuit dominance line and its driver legend.
+     */
+    CircuitDominationResponse: {
+      /** X */
+      x: number[]
+      /** Y */
+      y: number[]
+      /** Colors */
+      colors: string[]
+      /** Drivers */
+      drivers: components['schemas']['DriverLegend'][]
+    }
+    /**
+     * CircuitLine
+     * @description Track coordinates and dominance colours.
+     */
+    CircuitLine: {
+      /** X */
+      x: number[]
+      /** Y */
+      y: number[]
+      /** Colors */
+      colors: string[]
+    }
+    /**
+     * ComparisonMetadata
+     * @description Layout dimensions and, for qualifying, the selected phase.
+     */
+    ComparisonMetadata: {
+      /** Rotation */
+      rotation: number
+      /** Aspect Ratio */
+      aspect_ratio: number
+      /** Qualifying Phase */
+      qualifying_phase?: string | null
+      /** Warning */
+      warning?: string | null
+    }
+    /**
+     * ComparisonPilot
+     * @description Driver telemetry adjusted to the comparison distance grid.
+     */
+    ComparisonPilot: {
+      /** Distance */
+      distance: number[]
+      /** X */
+      x: number[]
+      /** Y */
+      y: number[]
+      /** Speed */
+      speed: number[]
+      /** Throttle */
+      throttle: number[]
+      /** Brake */
+      brake: number[]
+      /** Lap Time */
+      lap_time: number | null
+      /** Color */
+      color: string
+      /** Name */
+      name: string
+      /** Lap */
+      lap: number
+    }
+    /**
+     * ComparisonResponse
+     * @description Synchronized driver traces and the signed time delta.
+     */
+    ComparisonResponse: {
+      circuit: components['schemas']['CircuitLine']
+      pilot1: components['schemas']['ComparisonPilot']
+      pilot2: components['schemas']['ComparisonPilot']
+      /** Delta */
+      delta: number[]
+      metadata: components['schemas']['ComparisonMetadata']
+    }
+    /**
      * DisplayType
      * @description How the frontend should render a tool result inside a chat bubble.
      * @enum {string}
      */
     DisplayType: 'metrics' | 'strategy_card' | 'table' | 'chart' | 'text'
+    /**
+     * DriverCodesResponse
+     * @description Driver abbreviations available for strategy analysis.
+     */
+    DriverCodesResponse: {
+      /** Drivers */
+      drivers: string[]
+    }
+    /**
+     * DriverLegend
+     * @description A driver's colour in the dominance chart.
+     */
+    DriverLegend: {
+      /** Driver */
+      driver: string
+      /** Color */
+      color: string
+    }
+    /**
+     * DriverOption
+     * @description A driver's abbreviation and display name.
+     */
+    DriverOption: {
+      /** Code */
+      code: string
+      /** Name */
+      name: string
+    }
+    /**
+     * DriversResponse
+     * @description Drivers observed in the selected session.
+     */
+    DriversResponse: {
+      /** Drivers */
+      drivers: components['schemas']['DriverOption'][]
+    }
+    /**
+     * GPsResponse
+     * @description Names of events in the requested selection.
+     */
+    GPsResponse: {
+      /** Gps */
+      gps: string[]
+    }
     /** HTTPValidationError */
     HTTPValidationError: {
       /** Detail */
@@ -894,6 +1024,210 @@ export interface components {
       message: string
       /** Models Available */
       models_available?: number | null
+    }
+    /**
+     * LapRangeResponse
+     * @description The first and last observed laps for a driver.
+     */
+    LapRangeResponse: {
+      /** Min Lap */
+      min_lap: number
+      /** Max Lap */
+      max_lap: number
+    }
+    /**
+     * LapStateDriver
+     * @description The selected driver's detailed state used for inference.
+     */
+    LapStateDriver: {
+      /** Driver */
+      driver: string
+      /** Team */
+      team: string
+      /** Lap Time S */
+      lap_time_s: number
+      /** Position */
+      position: number | null
+      /** Compound */
+      compound: string
+      /** Tyre Life */
+      tyre_life: number | null
+      /** Gap Ahead S */
+      gap_ahead_s: number | null
+      /** Interval To Driver S */
+      interval_to_driver_s?: number | null
+      /** Is Pitting */
+      is_pitting?: boolean | null
+      /** Lap Number */
+      lap_number: number
+      /** Prev Lap Time */
+      prev_lap_time: number | null
+      /** Compound Id */
+      compound_id: number
+      /** Stint */
+      stint: number
+      /** Stint Baseline Tyre Life */
+      stint_baseline_tyre_life: number | null
+      /** Fresh Tyre */
+      fresh_tyre: boolean
+      /** Speed I1 */
+      speed_i1: number
+      /** Speed I2 */
+      speed_i2: number
+      /** Speed Fl */
+      speed_fl: number
+      /** Speed St */
+      speed_st: number | null
+      /** Fuel Load */
+      fuel_load: number
+      /** Driver Number */
+      driver_number: number | null
+      /** Sector1 S */
+      sector1_s: number
+      /** Sector2 S */
+      sector2_s: number
+      /** Sector3 S */
+      sector3_s: number
+    }
+    /**
+     * LapStateResponse
+     * @description One historical lap state with explicit missing readings.
+     */
+    LapStateResponse: {
+      /** Lap Number */
+      lap_number: number
+      driver: components['schemas']['LapStateDriver']
+      /** Rivals */
+      rivals: components['schemas']['LapStateRival'][]
+      weather: components['schemas']['LapWeather']
+      session_meta: components['schemas']['StrategySession']
+      stint_flags: components['schemas']['StintFlags']
+      /** Rival Stop Pending */
+      rival_stop_pending: {
+        [key: string]: boolean | null
+      }
+    } & {
+      [key: string]: unknown
+    }
+    /**
+     * LapStateRival
+     * @description Timing and tyre state visible for a classified car.
+     */
+    LapStateRival: {
+      /** Driver */
+      driver: string
+      /** Team */
+      team: string
+      /** Lap Time S */
+      lap_time_s: number
+      /** Position */
+      position: number | null
+      /** Compound */
+      compound: string
+      /** Tyre Life */
+      tyre_life: number | null
+      /** Gap Ahead S */
+      gap_ahead_s: number | null
+      /** Interval To Driver S */
+      interval_to_driver_s?: number | null
+      /** Is Pitting */
+      is_pitting?: boolean | null
+    }
+    /**
+     * LapTelemetryResponse
+     * @description Sampled channels for the selected driver and lap.
+     */
+    LapTelemetryResponse: {
+      /** Driver */
+      driver: string
+      /** Lap Number */
+      lap_number: number
+      /** Distance */
+      distance: number[]
+      /** Time */
+      time: number[]
+      /** Speed */
+      speed: number[]
+      /** Throttle */
+      throttle: number[]
+      /** Brake */
+      brake: (boolean | number)[]
+      /** Rpm */
+      rpm: number[]
+      /** Gear */
+      gear: number[]
+      /** Drs */
+      drs: number[]
+    }
+    /**
+     * LapTime
+     * @description Timed lap with independent validity and personal-best flags.
+     */
+    LapTime: {
+      /** Driver */
+      driver: string
+      /** Lap Number */
+      lap_number: number
+      /** Lap Time */
+      lap_time: number
+      /** Is Valid */
+      is_valid: boolean
+      /** Is Personal Best */
+      is_personal_best: boolean
+      /** Compound */
+      compound: string
+    }
+    /**
+     * LapTimesResponse
+     * @description Timed laps for the selected drivers.
+     */
+    LapTimesResponse: {
+      /** Lap Times */
+      lap_times: components['schemas']['LapTime'][]
+    }
+    /**
+     * LapWeather
+     * @description Weather readings available at lap completion.
+     */
+    LapWeather: {
+      /** Air Temp */
+      air_temp: number | null
+      /** Track Temp */
+      track_temp: number | null
+      /** Track Temp Start */
+      track_temp_start: number | null
+      /** Humidity */
+      humidity: number | null
+      /** Rainfall */
+      rainfall: number
+    }
+    /**
+     * LivenessResponse
+     * @description Readiness-independent status of the HTTP process.
+     */
+    LivenessResponse: {
+      /** Status */
+      status: string
+    }
+    /**
+     * PacePoint
+     * @description Pace prediction and confidence interval at one lap.
+     */
+    PacePoint: {
+      /** Lap */
+      lap: number
+      /** Actual */
+      actual: number | null
+      /** Pred */
+      pred: number | null
+      /** Compound */
+      compound: string
+      /** Ci P10 */
+      ci_p10: number | null
+      /** Ci P90 */
+      ci_p90: number | null
+      /** Stint */
+      stint: number
     }
     /**
      * PaceRangeRequest
@@ -925,6 +1259,29 @@ export interface components {
       }
     }
     /**
+     * PaceResult
+     * @description N25 Pace Agent output.
+     */
+    PaceResult: {
+      /** Lap Time Pred */
+      lap_time_pred: number
+      /** Delta Vs Prev */
+      delta_vs_prev: number
+      /** Delta Vs Median */
+      delta_vs_median: number | null
+      /** Ci P10 */
+      ci_p10: number
+      /** Ci P90 */
+      ci_p90: number
+      /**
+       * Reasoning
+       * @default
+       */
+      reasoning: string
+    } & {
+      [key: string]: unknown
+    }
+    /**
      * PitRequest
      * @description Request body for the /pit endpoint (N28 stop duration + N16 undercut).
      */
@@ -933,6 +1290,180 @@ export interface components {
       lap_state: {
         [key: string]: unknown
       }
+    }
+    /**
+     * PitResult
+     * @description N28 Pit Strategy Agent output.
+     */
+    PitResult: {
+      /** Action */
+      action: string
+      /** Recommended Lap */
+      recommended_lap?: number | null
+      /**
+       * Compound Recommendation
+       * @default
+       */
+      compound_recommendation: string
+      /**
+       * Stop Duration P05
+       * @default 0
+       */
+      stop_duration_p05: number
+      /**
+       * Stop Duration P50
+       * @default 0
+       */
+      stop_duration_p50: number
+      /**
+       * Stop Duration P95
+       * @default 0
+       */
+      stop_duration_p95: number
+      /** Undercut Prob */
+      undercut_prob?: number | null
+      /** Undercut Target */
+      undercut_target?: string | null
+      /**
+       * Sc Reactive
+       * @default false
+       */
+      sc_reactive: boolean
+      /**
+       * Reasoning
+       * @default
+       */
+      reasoning: string
+    } & {
+      [key: string]: unknown
+    }
+    /**
+     * PrewarmResponse
+     * @description Acknowledgement that the cache warmup was scheduled.
+     */
+    PrewarmResponse: {
+      /** Year */
+      year: number
+      /** Gp */
+      gp: string
+      /** Session */
+      session: string
+      /** Status */
+      status: string
+    }
+    /**
+     * PublicError
+     * @description Error response carrying a safe, client-facing message.
+     */
+    PublicError: {
+      /** Detail */
+      detail: string
+    }
+    /**
+     * RaceDataResponse
+     * @description Featured laps with the number of serialized rows.
+     */
+    RaceDataResponse: {
+      /** Race Data */
+      race_data: components['schemas']['RaceDataRow'][]
+      /** Count */
+      count: number
+    }
+    /**
+     * RaceDataRow
+     * @description Featured race row. Older parquets may omit some columns.
+     */
+    RaceDataRow: {
+      /** Driver */
+      Driver?: string | null
+      /** Drivernumber */
+      DriverNumber?: number | string | null
+      /** Lapnumber */
+      LapNumber?: number | null
+      /** Stint */
+      Stint?: number | null
+      /** Speedi1 */
+      SpeedI1?: number | null
+      /** Speedi2 */
+      SpeedI2?: number | null
+      /** Speedfl */
+      SpeedFL?: number | null
+      /** Speedst */
+      SpeedST?: number | null
+      /** Compound */
+      Compound?: string | null
+      /** Tyrelife */
+      TyreLife?: number | null
+      /** Tyreage */
+      TyreAge?: number | null
+      /** Freshtyre */
+      FreshTyre?: boolean | null
+      /** Team */
+      Team?: string | null
+      /** Position */
+      Position?: number | null
+      /** Compoundid */
+      CompoundID?: number | null
+      /** Laptime S */
+      LapTime_s?: number | null
+      /** Fuelload */
+      FuelLoad?: number | null
+      /** Fueladjustedlaptime */
+      FuelAdjustedLapTime?: number | null
+      /** Fueladjusteddegabsolute */
+      FuelAdjustedDegAbsolute?: number | null
+      /** Fueladjusteddegpercent */
+      FuelAdjustedDegPercent?: number | null
+      /** Degradationrate */
+      DegradationRate?: number | null
+      /** Airtemp */
+      AirTemp?: number | null
+      /** Tracktemp */
+      TrackTemp?: number | null
+      /** Gp Name */
+      GP_Name?: string | null
+      /** Gaptocarahead */
+      GapToCarAhead?: number | null
+      /** Gaptocarbehind */
+      GapToCarBehind?: number | null
+      /** Consistent Gap Ahead Laps */
+      consistent_gap_ahead_laps?: number | null
+      /** Consistent Gap Behind Laps */
+      consistent_gap_behind_laps?: number | null
+    }
+    /**
+     * RadioDriver
+     * @description Radio clips grouped by driver.
+     */
+    RadioDriver: {
+      /** Driver */
+      driver: string
+      /** Driver Number */
+      driver_number: number
+      /** Laps */
+      laps: components['schemas']['RadioLap'][]
+    }
+    /**
+     * RadioLap
+     * @description A lap with a radio clip and its transcript preview.
+     */
+    RadioLap: {
+      /** Lap */
+      lap: number
+      /** Text */
+      text: string
+      /** Has Transcript */
+      has_transcript: boolean
+      /** Audio Path */
+      audio_path: string | null
+    }
+    /**
+     * RadioLapsResponse
+     * @description Groups of available radio clips.
+     */
+    RadioLapsResponse: {
+      /** Drivers */
+      drivers: components['schemas']['RadioDriver'][]
     }
     /**
      * RadioRequest
@@ -956,12 +1487,121 @@ export interface components {
       }[]
     }
     /**
+     * RadioResult
+     * @description N29 Radio Agent output.
+     */
+    RadioResult: {
+      /** Radio Events */
+      radio_events?: unknown[]
+      /** Rcm Events */
+      rcm_events?: unknown[]
+      /** Alerts */
+      alerts?: unknown[]
+      /**
+       * Reasoning
+       * @default
+       */
+      reasoning: string
+      /** Corrections */
+      corrections?: unknown[]
+    } & {
+      [key: string]: unknown
+    }
+    /**
+     * RadioTranscript
+     * @description One radio clip and the text and duration if transcribed.
+     */
+    RadioTranscript: {
+      /** Driver */
+      driver: string
+      /** Lap */
+      lap: number
+      /** Text */
+      text: string
+      /** Duration S */
+      duration_s: number | null
+      /** Audio Path */
+      audio_path: string | null
+    }
+    /**
+     * RadioTranscriptsResponse
+     * @description Transcripts found for the requested driver and lap.
+     */
+    RadioTranscriptsResponse: {
+      /** Messages */
+      messages: components['schemas']['RadioTranscript'][]
+    }
+    /**
      * RagRequest
      * @description Request body for the /rag regulation-lookup endpoint.
+     *
+     *     ``year=None`` preserves the historical unscoped chat behaviour. A supplied
+     *     season is forwarded to the RAG agent so both retrieval sites use the same
+     *     regulation edition.
      */
     RagRequest: {
       /** Question */
       question: string
+      /** Year */
+      year?: number | null
+    }
+    /**
+     * RagResult
+     * @description N30 RAG Agent output.
+     */
+    RagResult: {
+      /**
+       * Question
+       * @default
+       */
+      question: string
+      /**
+       * Answer
+       * @default
+       */
+      answer: string
+      /** Articles */
+      articles?: string[]
+      /** Chunks */
+      chunks?: {
+        [key: string]: unknown
+      }[]
+      /** Citation Violations */
+      citation_violations?: string[]
+    } & {
+      [key: string]: unknown
+    }
+    /** RangeResponse[PacePoint] */
+    RangeResponse_PacePoint_: {
+      /** Predictions */
+      predictions: components['schemas']['PacePoint'][]
+      /** Count */
+      count: number
+    }
+    /** RangeResponse[TirePoint] */
+    RangeResponse_TirePoint_: {
+      /** Predictions */
+      predictions: components['schemas']['TirePoint'][]
+      /** Count */
+      count: number
+    }
+    /**
+     * RawTelemetryResponse
+     * @description Rows with the original FastF1 columns for the selected drivers.
+     */
+    RawTelemetryResponse: {
+      /** Year */
+      year: number
+      /** Gp */
+      gp: string
+      /** Session */
+      session: string
+      /** Drivers */
+      drivers: string[]
+      /** Laps */
+      laps: {
+        [key: string]: unknown
+      }[]
     }
     /**
      * RecommendRequest
@@ -1014,6 +1654,83 @@ export interface components {
       rival?: string | null
     }
     /**
+     * RecommendationResult
+     * @description Strategy recommendation and the evidence attached by the orchestrator.
+     */
+    RecommendationResult: {
+      /** Action */
+      action: string
+      /** Reasoning */
+      reasoning: string
+      /** Confidence */
+      confidence: number
+      /** Pit Lap Target */
+      pit_lap_target?: number | null
+      /** Compound Next */
+      compound_next?: string | null
+      /** Undercut Target */
+      undercut_target?: string | null
+      /** Pace Mode */
+      pace_mode: string
+      /** Target Lap Time S */
+      target_lap_time_s?: number | null
+      /** Risk Posture */
+      risk_posture: string
+      /** Contingencies */
+      contingencies: components['schemas']['StrategyContingency'][]
+      /** Key Risks */
+      key_risks: string[]
+      /** Expected Stint End */
+      expected_stint_end?: number | null
+      /** Scenario Scores */
+      scenario_scores: {
+        [key: string]: components['schemas']['ScenarioScore']
+      }
+      /** Regulation Context */
+      regulation_context: string
+    } & {
+      [key: string]: unknown
+    }
+    /**
+     * RootResponse
+     * @description Service identification returned at the root path.
+     */
+    RootResponse: {
+      /** Message */
+      message: string
+    }
+    /**
+     * ScenarioScore
+     * @description Monte Carlo scores, with null values for ineligible actions.
+     */
+    ScenarioScore: {
+      /** E */
+      E: number | null
+      /** P10 */
+      P10: number | null
+      /** P90 */
+      P90: number | null
+      /** Score */
+      score: number | null
+      /**
+       * Eligible
+       * @default true
+       */
+      eligible: boolean
+      /** Target */
+      target?: string | null
+    } & {
+      [key: string]: unknown
+    }
+    /**
+     * SessionsResponse
+     * @description Session codes for the selected event.
+     */
+    SessionsResponse: {
+      /** Sessions */
+      sessions: string[]
+    }
+    /**
      * SimulateRequest
      * @description Inputs for a streamed race simulation run.
      *
@@ -1050,7 +1767,17 @@ export interface components {
        * @default false
        */
       no_llm: boolean
-      /** Provider */
+      /**
+       * Profile
+       * @description Online synthesis policy. no_llm overrides this selection.
+       * @default rich
+       * @enum {string}
+       */
+      profile: 'rich' | 'fast'
+      /**
+       * Provider
+       * @description Provider assertion for LLM runs. It must match the backend configuration.
+       */
       provider?: string | null
       /**
        * Interval S
@@ -1069,16 +1796,168 @@ export interface components {
       }
     }
     /**
-     * StrategyResponse
-     * @description Generic envelope returned by every strategy endpoint.
+     * SituationResult
+     * @description N27 Race Situation Agent output.
      */
-    StrategyResponse: {
+    SituationResult: {
+      /** Overtake Prob */
+      overtake_prob: number | null
+      /** Sc Prob 3Lap */
+      sc_prob_3lap: number
+      /** Threat Level */
+      threat_level: string
+      /** Gap Ahead S */
+      gap_ahead_s?: number | null
+      /**
+       * Pace Delta S
+       * @default 0
+       */
+      pace_delta_s: number
+      /**
+       * Reasoning
+       * @default
+       */
+      reasoning: string
+      /**
+       * Sc Currently Active
+       * @default false
+       */
+      sc_currently_active: boolean
+      /**
+       * Vsc Active
+       * @default false
+       */
+      vsc_active: boolean
+    } & {
+      [key: string]: unknown
+    }
+    /**
+     * StintFlags
+     * @description Evidence about completed stops and tyre obligations.
+     */
+    StintFlags: {
+      /** Stops Made */
+      stops_made: number | null
+      /** Compounds Used */
+      compounds_used: string[]
+      /** Mandatory Stop Pending */
+      mandatory_stop_pending: boolean | null
+    }
+    /**
+     * StrategyContingency
+     * @description A conditional driver instruction in a recommendation.
+     */
+    StrategyContingency: {
+      /** Trigger */
+      trigger: string
+      /** Switch To */
+      switch_to: string
+      /** Priority */
+      priority: string
+      /** Rationale */
+      rationale: string
+    }
+    /**
+     * StrategyError
+     * @description Structured error payload for strategy endpoints.
+     */
+    StrategyError: {
+      /** Error */
+      error: string
       /** Agent */
       agent: string
-      /** Result */
-      result: {
-        [key: string]: unknown
-      }
+      /** Detail */
+      detail: string
+    }
+    /**
+     * StrategyExecutionFailure
+     * @description A safe execution failure in a strategy agent.
+     */
+    StrategyExecutionFailure: {
+      /** Detail */
+      detail: components['schemas']['StrategyError'] | string
+    }
+    /** StrategyResponse[PaceResult] */
+    StrategyResponse_PaceResult_: {
+      /** Agent */
+      agent: string
+      result: components['schemas']['PaceResult']
+    }
+    /** StrategyResponse[PitResult] */
+    StrategyResponse_PitResult_: {
+      /** Agent */
+      agent: string
+      result: components['schemas']['PitResult']
+    }
+    /** StrategyResponse[RadioResult] */
+    StrategyResponse_RadioResult_: {
+      /** Agent */
+      agent: string
+      result: components['schemas']['RadioResult']
+    }
+    /** StrategyResponse[RagResult] */
+    StrategyResponse_RagResult_: {
+      /** Agent */
+      agent: string
+      result: components['schemas']['RagResult']
+    }
+    /** StrategyResponse[RecommendationResult] */
+    StrategyResponse_RecommendationResult_: {
+      /** Agent */
+      agent: string
+      result: components['schemas']['RecommendationResult']
+    }
+    /** StrategyResponse[SituationResult] */
+    StrategyResponse_SituationResult_: {
+      /** Agent */
+      agent: string
+      result: components['schemas']['SituationResult']
+    }
+    /** StrategyResponse[TireResult] */
+    StrategyResponse_TireResult_: {
+      /** Agent */
+      agent: string
+      result: components['schemas']['TireResult']
+    }
+    /**
+     * StrategySession
+     * @description Historical session identity used for strategy analysis.
+     */
+    StrategySession: {
+      /** Gp Name */
+      gp_name: string
+      /** Year */
+      year: number
+      /** Driver */
+      driver: string
+      /** Team */
+      team: string
+      /** Total Laps */
+      total_laps: number
+    }
+    /**
+     * StrategyValidationFailure
+     * @description Either invalid HTTP request fields or an agent input error.
+     */
+    StrategyValidationFailure: {
+      /** Detail */
+      detail: components['schemas']['ValidationIssue'][] | components['schemas']['StrategyError']
+    }
+    /**
+     * TirePoint
+     * @description Cumulative tyre degradation at one lap.
+     */
+    TirePoint: {
+      /** Lap */
+      lap: number
+      /** Actual */
+      actual: number | null
+      /** Pred */
+      pred: number | null
+      /** Compound */
+      compound: string
+      /** Tyre Life */
+      tyre_life: number
     }
     /**
      * TireRequest
@@ -1089,6 +1968,42 @@ export interface components {
       lap_state: {
         [key: string]: unknown
       }
+    }
+    /**
+     * TireResult
+     * @description N26 Tire Agent output.
+     */
+    TireResult: {
+      /** Compound */
+      compound: string
+      /** Current Tyre Life */
+      current_tyre_life: number
+      /** Deg Rate */
+      deg_rate: number
+      /** Laps To Cliff P10 */
+      laps_to_cliff_p10: number
+      /** Laps To Cliff P50 */
+      laps_to_cliff_p50: number
+      /** Laps To Cliff P90 */
+      laps_to_cliff_p90: number
+      /** Warning Level */
+      warning_level: string
+      /**
+       * Reasoning
+       * @default
+       */
+      reasoning: string
+      /**
+       * Gp Name
+       * @default
+       */
+      gp_name: string
+      /** Cumulative Deg S */
+      cumulative_deg_s?: number | null
+      /** Deg Cost S */
+      deg_cost_s?: number | null
+    } & {
+      [key: string]: unknown
     }
     /**
      * ToolMessageRequest
@@ -1207,6 +2122,60 @@ export interface components {
       msg: string
       /** Error Type */
       type: string
+      /** Input */
+      input?: unknown
+      /** Context */
+      ctx?: Record<string, never>
+    }
+    /**
+     * ValidationFailure
+     * @description A list of invalid fields or a validation error for the whole request.
+     */
+    ValidationFailure: {
+      /** Detail */
+      detail: components['schemas']['ValidationIssue'][] | string
+    }
+    /**
+     * ValidationIssue
+     * @description Location and diagnosis of an invalid field.
+     */
+    ValidationIssue: {
+      /** Loc */
+      loc: (string | number)[]
+      /** Msg */
+      msg: string
+      /** Type */
+      type: string
+    }
+    /**
+     * WarmupRequest
+     * @description Pick a race from the 2025 strategy calendar before opening the cache.
+     */
+    WarmupRequest: {
+      /**
+       * Year
+       * @default 2025
+       * @constant
+       */
+      year: 2025
+      /** Gp */
+      gp: string
+    }
+    /**
+     * WarmupResult
+     * @description Readiness of the required strategy resources and the optional RCM feed.
+     */
+    WarmupResult: {
+      /** Year */
+      year: number
+      /** Gp */
+      gp: string
+      /** Ready */
+      ready: boolean
+      /** Models */
+      models: string[]
+      /** Rcm Ready */
+      rcm_ready: boolean
     }
   }
   responses: never
@@ -1217,7 +2186,7 @@ export interface components {
 }
 export type $defs = Record<string, never>
 export interface operations {
-  get_telemetry_data_api_v1_telemetry_data_get: {
+  get_telemetry_data: {
     parameters: {
       query: {
         year: number
@@ -1237,7 +2206,16 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['RawTelemetryResponse']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -1249,9 +2227,27 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  prewarm_api_v1_telemetry_prewarm_post: {
+  prewarm_telemetry: {
     parameters: {
       query: {
         year: number
@@ -1270,7 +2266,7 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['PrewarmResponse']
         }
       }
       /** @description Validation Error */
@@ -1284,7 +2280,7 @@ export interface operations {
       }
     }
   }
-  get_gps_api_v1_telemetry_gps_get: {
+  get_telemetry_gps: {
     parameters: {
       query: {
         /** @description Year of the season (e.g., 2024) */
@@ -1302,7 +2298,7 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['GPsResponse']
         }
       }
       /** @description Validation Error */
@@ -1314,9 +2310,27 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  get_sessions_api_v1_telemetry_sessions_get: {
+  get_telemetry_sessions: {
     parameters: {
       query: {
         /** @description Year of the season */
@@ -1336,7 +2350,16 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['SessionsResponse']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -1348,9 +2371,27 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  get_drivers_api_v1_telemetry_drivers_get: {
+  get_telemetry_drivers: {
     parameters: {
       query: {
         /** @description Year of the season */
@@ -1372,7 +2413,16 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['DriversResponse']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -1382,6 +2432,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
     }
@@ -1410,7 +2478,16 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['LapTimesResponse']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -1420,6 +2497,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
     }
@@ -1450,7 +2545,16 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['LapTelemetryResponse']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -1460,6 +2564,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
     }
@@ -1486,7 +2608,16 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['RaceDataResponse']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -1498,9 +2629,18 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  get_circuit_domination_api_v1_circuit_domination_get: {
+  get_circuit_domination: {
     parameters: {
       query: {
         /** @description Racing season year */
@@ -1524,7 +2664,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['CircuitDominationResponse']
+        }
+      }
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -1534,6 +2692,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
     }
@@ -1564,9 +2740,16 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': {
-            [key: string]: unknown
-          }
+          'application/json': components['schemas']['ComparisonResponse']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -1578,9 +2761,27 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  health_check_api_v1_chat_health_get: {
+  get_chat_health: {
     parameters: {
       query?: never
       header?: never
@@ -1598,9 +2799,18 @@ export interface operations {
           'application/json': components['schemas']['HealthResponse']
         }
       }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  get_models_api_v1_chat_models_get: {
+  get_chat_models: {
     parameters: {
       query?: never
       header?: never
@@ -1615,12 +2825,30 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['ChatModelsResponse']
+        }
+      }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
     }
   }
-  send_chat_message_api_v1_chat_message_post: {
+  send_chat_message: {
     parameters: {
       query?: never
       header?: never
@@ -1651,9 +2879,36 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The caller exceeded the request rate limit. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  stream_chat_message_api_v1_chat_stream_post: {
+  stream_chat_message: {
     parameters: {
       query?: never
       header?: never
@@ -1672,7 +2927,7 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'text/plain': string
         }
       }
       /** @description Validation Error */
@@ -1684,9 +2939,27 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The caller exceeded the request rate limit. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  chat_status_api_v1_chat_status_get: {
+  get_chat_status: {
     parameters: {
       query: {
         request_id: string
@@ -1703,7 +2976,7 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['ChatStageResponse']
         }
       }
       /** @description Validation Error */
@@ -1717,7 +2990,7 @@ export interface operations {
       }
     }
   }
-  tool_message_api_v1_chat_tool_message_post: {
+  send_chat_tool_message: {
     parameters: {
       query?: never
       header?: {
@@ -1750,9 +3023,27 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The caller exceeded the request rate limit. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  tool_message_stream_api_v1_chat_tool_message_stream_post: {
+  stream_chat_tool_message: {
     parameters: {
       query?: never
       header?: {
@@ -1773,7 +3064,7 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'text/event-stream': string
         }
       }
       /** @description Validation Error */
@@ -1785,9 +3076,36 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The caller exceeded the request rate limit. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  available_gps_api_v1_strategy_available_gps_get: {
+  available_strategy_gps: {
     parameters: {
       query?: {
         year?: number
@@ -1804,7 +3122,16 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['GPsResponse']
+        }
+      }
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -1816,9 +3143,27 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  available_drivers_api_v1_strategy_available_drivers_get: {
+  available_strategy_drivers: {
     parameters: {
       query: {
         gp: string
@@ -1836,7 +3181,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['DriverCodesResponse']
+        }
+      }
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -1848,9 +3211,27 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  lap_range_api_v1_strategy_lap_range_get: {
+  get_strategy_lap_range: {
     parameters: {
       query: {
         gp: string
@@ -1869,7 +3250,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['LapRangeResponse']
+        }
+      }
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -1881,9 +3280,27 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  get_lap_state_api_v1_strategy_lap_state_get: {
+  get_strategy_lap_state: {
     parameters: {
       query: {
         gp: string
@@ -1903,7 +3320,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['LapStateResponse']
+        }
+      }
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -1915,9 +3350,27 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  predict_pace_api_v1_strategy_pace_post: {
+  predict_pace: {
     parameters: {
       query?: never
       header?: never
@@ -1936,21 +3389,48 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['StrategyResponse']
+          'application/json': components['schemas']['StrategyResponse_PaceResult_']
         }
       }
-      /** @description Validation Error */
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description Invalid strategy input. */
       422: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['StrategyValidationFailure']
+        }
+      }
+      /** @description The caller exceeded the request rate limit. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The strategy agent failed. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['StrategyExecutionFailure']
         }
       }
     }
   }
-  predict_pace_range_api_v1_strategy_pace_range_post: {
+  predict_pace_range: {
     parameters: {
       query?: never
       header?: never
@@ -1969,7 +3449,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['RangeResponse_PacePoint_']
+        }
+      }
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -1981,13 +3479,38 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The caller exceeded the request rate limit. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  predict_tire_range_api_v1_strategy_tire_range_post: {
+  predict_tire_range: {
     parameters: {
-      query?: {
-        year?: number
-      }
+      query?: never
       header?: never
       path?: never
       cookie?: never
@@ -2004,7 +3527,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['RangeResponse_TirePoint_']
+        }
+      }
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -2016,13 +3557,38 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The caller exceeded the request rate limit. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  predict_tire_api_v1_strategy_tire_post: {
+  predict_tire: {
     parameters: {
-      query?: {
-        year?: number
-      }
+      query?: never
       header?: never
       path?: never
       cookie?: never
@@ -2039,25 +3605,68 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['StrategyResponse']
+          'application/json': components['schemas']['StrategyResponse_TireResult_']
         }
       }
-      /** @description Validation Error */
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description Invalid strategy input. */
       422: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['StrategyValidationFailure']
+        }
+      }
+      /** @description The caller exceeded the request rate limit. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The strategy agent failed. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['StrategyExecutionFailure']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
     }
   }
-  predict_situation_api_v1_strategy_situation_post: {
+  predict_situation: {
     parameters: {
-      query?: {
-        year?: number
-      }
+      query?: never
       header?: never
       path?: never
       cookie?: never
@@ -2074,25 +3683,68 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['StrategyResponse']
+          'application/json': components['schemas']['StrategyResponse_SituationResult_']
         }
       }
-      /** @description Validation Error */
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description Invalid strategy input. */
       422: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['StrategyValidationFailure']
+        }
+      }
+      /** @description The caller exceeded the request rate limit. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The strategy agent failed. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['StrategyExecutionFailure']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
     }
   }
-  predict_pit_api_v1_strategy_pit_post: {
+  predict_pit: {
     parameters: {
-      query?: {
-        year?: number
-      }
+      query?: never
       header?: never
       path?: never
       cookie?: never
@@ -2109,25 +3761,68 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['StrategyResponse']
+          'application/json': components['schemas']['StrategyResponse_PitResult_']
         }
       }
-      /** @description Validation Error */
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description Invalid strategy input. */
       422: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['StrategyValidationFailure']
+        }
+      }
+      /** @description The caller exceeded the request rate limit. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The strategy agent failed. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['StrategyExecutionFailure']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
     }
   }
-  analyze_radio_api_v1_strategy_radio_post: {
+  analyze_radio: {
     parameters: {
-      query?: {
-        year?: number
-      }
+      query?: never
       header?: never
       path?: never
       cookie?: never
@@ -2144,21 +3839,66 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['StrategyResponse']
+          'application/json': components['schemas']['StrategyResponse_RadioResult_']
         }
       }
-      /** @description Validation Error */
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description Invalid strategy input. */
       422: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['StrategyValidationFailure']
+        }
+      }
+      /** @description The caller exceeded the request rate limit. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The strategy agent failed. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['StrategyExecutionFailure']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
     }
   }
-  query_rag_api_v1_strategy_rag_post: {
+  query_regulations: {
     parameters: {
       query?: never
       header?: never
@@ -2177,25 +3917,59 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['StrategyResponse']
+          'application/json': components['schemas']['StrategyResponse_RagResult_']
         }
       }
-      /** @description Validation Error */
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description Invalid strategy input. */
       422: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['StrategyValidationFailure']
+        }
+      }
+      /** @description The caller exceeded the request rate limit. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The strategy agent failed. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['StrategyExecutionFailure']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
     }
   }
-  recommend_strategy_api_v1_strategy_recommend_post: {
+  recommend_strategy: {
     parameters: {
-      query?: {
-        year?: number
-      }
+      query?: never
       header?: never
       path?: never
       cookie?: never
@@ -2212,21 +3986,66 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['StrategyResponse']
+          'application/json': components['schemas']['StrategyResponse_RecommendationResult_']
         }
       }
-      /** @description Validation Error */
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description Invalid strategy input. */
       422: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['StrategyValidationFailure']
+        }
+      }
+      /** @description The caller exceeded the request rate limit. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The strategy agent failed. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['StrategyExecutionFailure']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
     }
   }
-  radio_available_gps_api_v1_strategy_radio_available_gps_get: {
+  get_radio_gps: {
     parameters: {
       query?: {
         year?: number
@@ -2243,7 +4062,16 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['GPsResponse']
+        }
+      }
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -2255,9 +4083,18 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  radio_laps_api_v1_strategy_radio_laps_get: {
+  get_radio_laps: {
     parameters: {
       query: {
         gp: string
@@ -2276,7 +4113,16 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['RadioLapsResponse']
+        }
+      }
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -2288,9 +4134,18 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  radio_transcript_api_v1_strategy_radio_transcript_get: {
+  get_radio_transcripts: {
     parameters: {
       query: {
         gp: string
@@ -2310,7 +4165,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['RadioTranscriptsResponse']
+        }
+      }
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -2322,9 +4195,18 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
     }
   }
-  simulate_api_v1_strategy_simulate_post: {
+  simulate_strategy: {
     parameters: {
       query?: never
       header?: never
@@ -2343,7 +4225,112 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'text/event-stream': string
+        }
+      }
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The requested data could not be found. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The requested operation conflicts with work already in progress. */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description Invalid simulation request or lap range. */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ValidationFailure']
+        }
+      }
+      /** @description The caller exceeded the request rate limit. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The server could not complete the request. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description A required data source, model or provider is unavailable. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+    }
+  }
+  warmup_strategy: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['WarmupRequest']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['WarmupResult']
+        }
+      }
+      /** @description The requested parameters cannot be used. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description Strategy warmup is already running on this backend. */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
       /** @description Validation Error */
@@ -2355,29 +4342,27 @@ export interface operations {
           'application/json': components['schemas']['HTTPValidationError']
         }
       }
-    }
-  }
-  root__get: {
-    parameters: {
-      query?: never
-      header?: never
-      path?: never
-      cookie?: never
-    }
-    requestBody?: never
-    responses: {
-      /** @description Successful Response */
-      200: {
+      /** @description The caller exceeded the request rate limit. */
+      429: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['PublicError']
+        }
+      }
+      /** @description The strategy cache or local models could not be prepared. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PublicError']
         }
       }
     }
   }
-  health_health_get: {
+  get_service_info: {
     parameters: {
       query?: never
       header?: never
@@ -2392,7 +4377,27 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['RootResponse']
+        }
+      }
+    }
+  }
+  get_service_health: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['LivenessResponse']
         }
       }
     }

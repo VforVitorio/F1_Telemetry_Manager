@@ -24,10 +24,12 @@ import logging
 import os
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Generator, Literal, Optional
+from threading import Event
+from typing import TYPE_CHECKING, Any, Callable, Generator, Literal, Optional
 
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
@@ -47,6 +49,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from backend.utils.laps_cache import get_laps_df  # noqa: E402
+from src.f1_strat_manager.gp_slugs import resolve_gp_key  # noqa: E402
 from src.simulation.replay_engine import RaceReplayEngine  # noqa: E402
 from src.strategy.inference.decision_memory import DecisionMemory  # noqa: E402
 
@@ -732,50 +735,110 @@ def _finalize_summary(
 # ---------------------------------------------------------------------------
 
 
-def simulate_race(config: SimConfig) -> Generator[dict[str, Any], None, None]:
-    """Validate the configured provider before returning the deferred event stream."""
+class SimulationNotFound(LookupError):
+    """A known GP, or its requested driver, is absent from the replay data."""
+
+
+class SimulationDataUnavailable(RuntimeError):
+    """Required data could not be loaded or is unusable."""
+
+
+class InvalidLapRange(ValueError):
+    """The requested window is outside the recorded race."""
+
+
+@dataclass(frozen=True)
+class _PreparedReplay:
+    engine: RaceReplayEngine
+    laps_df: pd.DataFrame
+    lap_start: int
+    lap_end: int
+
+
+def _prepare_replay(config: SimConfig) -> _PreparedReplay:
+    race_dir = _resolve_race_dir(config.year, config.gp)
+    validate_radio_paths(config.year, config.gp)
+    try:
+        laps_df = _load_laps_df(config.year)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise SimulationDataUnavailable from exc
+
+    if laps_df.empty or "GP_Name" not in laps_df.columns:
+        raise SimulationDataUnavailable
+    gp_keys = set(laps_df["GP_Name"].dropna().unique())
+    if resolve_gp_key(gp_keys, config.gp) not in gp_keys or not (race_dir / "laps.parquet").is_file():
+        raise SimulationNotFound("No replay data for the requested race.")
+
+    try:
+        engine = RaceReplayEngine(
+            race_dir, driver_code=config.driver, team=config.team, interval_seconds=0.0
+        )
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        raise SimulationDataUnavailable from exc
+
+    # Both the current and CI-pinned replay engines keep the selected driver's
+    # rows here. A missing driver otherwise yields only skip states.
+    if engine.rsm._driver.empty:
+        raise SimulationNotFound("Driver not found in the requested race.")
+
+    lap_start, lap_end = config.lap_range or (1, engine.total_laps)
+    if not 1 <= lap_start <= lap_end <= engine.total_laps:
+        raise InvalidLapRange("Lap range must be ordered and within the recorded race.")
+    return _PreparedReplay(engine, laps_df, lap_start, lap_end)
+
+
+def _load_plan_error_classifier() -> Callable[[Exception], bool]:
+    """Require the native adapter and its terminal error handler before streaming."""
+    try:
+        # Importing the adapter also loads the plan selection and transport.
+        import_module("src.f1_strat_manager.plan_model")
+        from src.agents.strategy_orchestrator import is_terminal_plan_error
+    except ImportError as exc:
+        raise ProviderConfigurationError(
+            "Update the strategy engine to enable native ChatGPT simulation."
+        ) from exc
+    return is_terminal_plan_error
+
+
+def simulate_race(
+    config: SimConfig, *, stop: Event | None = None
+) -> Generator[dict[str, Any], None, None]:
+    """Validate the provider and race data before returning the event stream."""
     provider = resolve_simulation_provider(config.provider, no_llm=config.no_llm)
+    is_terminal_plan_error = _load_plan_error_classifier() if provider == "chatgpt" else None
     if not config.no_llm and config.profile == "fast":
         from importlib.util import find_spec
 
         if find_spec("src.strategy.inference.fast") is None:
             raise ProviderConfigurationError("Update the strategy engine to enable fast inference.")
-    return _simulate_race(config, provider)
+    config = replace(config, gp=validate_gp_name(config.gp, year=config.year))
+    replay = _prepare_replay(config)
+    return _simulate_race(
+        config,
+        provider,
+        replay,
+        stop if stop is not None else Event(),
+        is_terminal_plan_error=is_terminal_plan_error,
+    )
 
 
-def _simulate_race(config: SimConfig, provider: str | None) -> Generator[dict[str, Any], None, None]:
+def _simulate_race(
+    config: SimConfig,
+    provider: str | None,
+    replay: _PreparedReplay,
+    stop: Event,
+    *,
+    is_terminal_plan_error: Callable[[Exception], bool] | None,
+) -> Generator[dict[str, Any], None, None]:
     """Yield a ``start`` event, one ``lap`` per lap, and a closing ``summary``.
 
     A per-lap failure emits an ``error`` event. A terminal ChatGPT plan error
     ends the lap loop and emits the summary for the run so far. Other lap
-    failures allow the simulation to continue. Setup failures propagate to the
-    endpoint, which emits a final ``error`` frame before closing.
+    failures allow the simulation to continue. Runtime failures outside the
+    lap loop propagate to the endpoint for a terminal error frame.
     """
-    race_dir = _resolve_race_dir(config.year, config.gp)
-    config.gp = validate_gp_name(config.gp)
-    validate_radio_paths(config.year, config.gp)
-    laps_df = _load_laps_df(config.year)
-    if not race_dir.exists():
-        raise FileNotFoundError(f"Race directory not found: {race_dir}")
-
-    engine = RaceReplayEngine(
-        race_dir,
-        driver_code=config.driver,
-        team=config.team,
-        interval_seconds=0.0,
-    )
-    total_laps = engine.total_laps
-    lap_start = config.lap_range[0] if config.lap_range else 1
-    lap_end = config.lap_range[1] if config.lap_range else total_laps
-
-    if not config.no_llm and os.getenv("F1_STRAT_COMPUTE_WARMUP") == "1":
-        try:
-            from src.strategy.startup import prewarm_models
-
-            prewarm_models(config.profile, warm_nlp=False, compute=True)
-        except Exception as exc:
-            logger.warning("Compute warmup failed (%s), retrying on demand", type(exc).__name__)
-
+    engine, laps_df = replay.engine, replay.laps_df
+    lap_start, lap_end = replay.lap_start, replay.lap_end
     yield {
         "type": "start",
         "data": StartEvent(
@@ -785,12 +848,24 @@ def _simulate_race(config: SimConfig, provider: str | None) -> Generator[dict[st
             team=config.team,
             lap_start=lap_start,
             lap_end=lap_end,
-            total_laps=total_laps,
+            total_laps=engine.total_laps,
             no_llm=config.no_llm,
             provider=provider,
             timestamp=datetime.now(timezone.utc).isoformat(),
         ).model_dump(),
     }
+
+    if stop.is_set():
+        return
+    if not config.no_llm and os.getenv("F1_STRAT_COMPUTE_WARMUP") == "1":
+        try:
+            from src.strategy.startup import prewarm_models
+
+            prewarm_models(config.profile, warm_nlp=False, compute=True)
+        except Exception as exc:
+            logger.warning("Compute warmup failed (%s), retrying on demand", type(exc).__name__)
+    if stop.is_set():
+        return
 
     state = _SummaryState()
     prev_lap_time = 0.0
@@ -804,14 +879,20 @@ def _simulate_race(config: SimConfig, provider: str | None) -> Generator[dict[st
     # window carries no fresh deploy message, mirroring the arcade's SimConnector. A
     # missing corpus degrades to no RCM, exactly the pre-fix behaviour.
     rcm_runner, sc_tracker = _build_rcm_feed(config.year, config.gp, laps_df)
+    if stop.is_set():
+        return
 
     # One DecisionMemory per race, same lifetime and shape as sc_tracker above.
     # A new stream starts with empty history and no previous synthesis.
     decision_memory = DecisionMemory()
 
     for lap_state in engine.replay():
+        if stop.is_set():
+            return
         lap_num = lap_state.get("lap_number", 0)
-        if lap_num < lap_start or lap_num > lap_end:
+        if lap_num > lap_end:
+            break
+        if lap_num < lap_start:
             continue
 
         # DNF + incomplete-lap guard (mirrors the CLI, run_simulation_cli.py
@@ -828,6 +909,8 @@ def _simulate_race(config: SimConfig, provider: str | None) -> Generator[dict[st
             race_state = _local_build_race_state(
                 lap_state, prev_lap_time, config.risk_tolerance, rcm_events=rcm_events
             )
+            if stop.is_set():
+                return
             memory_block: Optional[str] = None
             plan_changed = False
             if config.no_llm:
@@ -850,6 +933,8 @@ def _simulate_race(config: SimConfig, provider: str | None) -> Generator[dict[st
                 decision_memory.record(lap_num, result)
                 plan_changed = decision_memory.last_call_changed()
 
+            if stop.is_set():
+                return
             lap_time_s = lap_state.get("driver", {}).get("lap_time_s")
             decision = _parse_lap_decision(
                 result,
@@ -873,14 +958,14 @@ def _simulate_race(config: SimConfig, provider: str | None) -> Generator[dict[st
                 "type": "error",
                 "data": ErrorEvent(lap=lap_num, message=INTERNAL_ERROR).model_dump(),
             }
-            if provider == "chatgpt":
-                from src.agents.strategy_orchestrator import is_terminal_plan_error
+            if is_terminal_plan_error is not None and is_terminal_plan_error(exc):
+                break
 
-                if is_terminal_plan_error(exc):
-                    break
+        if config.interval_s > 0 and stop.wait(config.interval_s):
+            return
 
-        if config.interval_s > 0:
-            time.sleep(config.interval_s)
+    if stop.is_set():
+        return
 
     wallclock_s = time.monotonic() - sim_start
     yield {
