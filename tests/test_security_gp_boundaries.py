@@ -23,9 +23,11 @@ if not os.getenv("F1_BOUNDARY_FULL"):
 
 from backend.api.v1.endpoints import circuit_domination, comparison, strategy
 from backend.core.gp_paths import InvalidGPError, resolve_race_dir, resolve_radio_slug
+from backend.core.public_errors import DATA_ERROR, INTERNAL_ERROR, PROVIDER_ERROR
 from backend.services import telemetry_service
 from backend.services.simulation import simulator
 
+from tests.sse_utils import parse_sse
 from tests.test_security_public_errors import MARKER
 
 BAD_GPS = [
@@ -39,20 +41,6 @@ BAD_GPS = [
     "../Melbourne",
     "Melbourne/..",
 ]
-
-
-@pytest.fixture(scope="module")
-def mounted_client():
-    from starlette.testclient import TestClient
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("F1_MCP_ENABLED", "true")
-        from backend.main import app
-
-        patch.setenv("F1_API_KEY", "fictional-local-225")
-        patch.setenv("F1_RATE_LIMIT_OFF", "1")
-        with TestClient(app, headers={"X-API-Key": "fictional-local-225"}) as client:
-            yield client
 
 
 @pytest.mark.parametrize("gp", BAD_GPS)
@@ -195,9 +183,11 @@ def test_season_parquet_link_escape_is_rejected_before_read(tmp_path, monkeypatc
         ("circuit-domination", "get_circuit_domination_data"),
     ],
 )
-@pytest.mark.parametrize("exception,status", [(ValueError, 404), (RuntimeError, 500)])
+@pytest.mark.parametrize(
+    "exception,status,detail", [(ValueError, 404, DATA_ERROR), (RuntimeError, 500, INTERNAL_ERROR)]
+)
 def test_telemetry_exceptions_sanitized(
-    endpoint, target, exception, status, mounted_client, monkeypatch, caplog
+    endpoint, target, exception, status, detail, mounted_client, monkeypatch, caplog
 ):
     module = comparison if endpoint.startswith("comparison") else circuit_domination
 
@@ -217,7 +207,7 @@ def test_telemetry_exceptions_sanitized(
         },
     )
     assert response.status_code == status
-    assert MARKER.split()[0] not in response.text
+    assert response.json() == {"detail": detail}
     assert MARKER not in caplog.text
     assert exception.__name__ in caplog.text
 
@@ -295,7 +285,28 @@ def test_mounted_chat_provider_failure(
     fake_openai.push_error(500, MARKER)
     response = mounted_client.post(f"/api/v1/chat/{path}", json={"text": "hello"})
     assert response.status_code == status
-    assert "provider_unavailable" in response.text
+    if path == "tool-message-stream":
+        assert response.headers["content-type"].split(";")[0] == "text/event-stream"
+        assert response.text.endswith("\n\n")
+        events = parse_sse(response.text)
+        blocks = response.text.removesuffix("\n\n").split("\n\n")
+        for block, (name, _) in zip(blocks, events, strict=True):
+            lines = block.split("\n")
+            event_lines = [line for line in lines if line.partition(":")[0].strip() == "event"]
+            assert event_lines == [f"event: {name}"]
+            data_lines = [line for line in lines if line.partition(":")[0].strip() == "data"]
+            assert len(data_lines) == 1
+            assert data_lines[0].startswith("data: ")
+        assert events[-1] == (
+            "done",
+            {"llm_model": None, "tokens_used": None, "error": PROVIDER_ERROR, "fallback": True},
+        )
+        assert [name for name, _ in events].count("done") == 1
+    elif path == "stream":
+        assert response.headers["content-type"].split(";")[0] == "text/plain"
+        assert response.text == f"\n\nError: {PROVIDER_ERROR}"
+    else:
+        assert response.json() == {"detail": PROVIDER_ERROR}
     assert MARKER.split()[0] not in response.text
     assert MARKER not in caplog.text
     expected = (
@@ -401,7 +412,14 @@ def test_simulation_setup_failure_safe(mounted_client, monkeypatch, caplog):
         json={"gp": "Melbourne", "driver": "NOR", "team": "McLaren", "no_llm": True},
     )
     assert response.status_code == 200
-    assert '"type": "error"' in response.text
+    assert response.headers["content-type"].split(";")[0] == "text/event-stream"
+    assert response.text.endswith("\n\n")
+    lines = response.text.removesuffix("\n\n").split("\n")
+    assert len(lines) == 1
+    assert lines[0].startswith("data: {") and lines[0].endswith("}")
+    frames = parse_sse(response.text)
+    assert frames == [(None, {"type": "error", "data": {"lap": 0, "message": INTERNAL_ERROR}})]
+    assert type(frames[0][1]["data"]["lap"]) is int
     assert MARKER.split()[0] not in response.text
     assert MARKER not in caplog.text
     assert "FileNotFoundError" in caplog.text

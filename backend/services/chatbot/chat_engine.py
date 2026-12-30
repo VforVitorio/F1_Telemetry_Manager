@@ -389,11 +389,11 @@ async def _stream_plan_turn(
         if stream_tokens:
             iterator = turn.stream(instructions, items)
             while True:
-                event = await asyncio.to_thread(next, iterator, _PLAN_STREAM_DONE)
-                if event is _PLAN_STREAM_DONE:
+                stream_event: object = await asyncio.to_thread(next, iterator, _PLAN_STREAM_DONE)
+                if stream_event is _PLAN_STREAM_DONE:
                     break
-                if isinstance(event, str):
-                    yield ("token", {"token": event})
+                if isinstance(stream_event, str):
+                    yield ("token", {"token": stream_event})
         else:
             result = await asyncio.to_thread(turn.run, instructions, items)
             yield ("token", {"token": _strip_leaked_tool_call(result.text)})
