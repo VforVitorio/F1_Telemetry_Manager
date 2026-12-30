@@ -52,7 +52,7 @@ def get_available_gps(year: int) -> List[str]:
 
     schedule = load_schedule(year)
     gp_names = schedule['EventName'].dropna().unique().tolist()
-    logger.debug("Grand Prix schedule found", extra={"season": year, "event_count": len(gp_names)})
+    logger.debug("Grand Prix schedule found", extra={"event_count": len(gp_names)})
     return gp_names
 
 
@@ -89,7 +89,7 @@ def get_available_sessions(year: int, gp: str) -> List[str]:
         except ValueError:
             continue
 
-    logger.debug("Available sessions found", extra={"season": year, "session_count": len(sessions)})
+    logger.debug("Available sessions found", extra={"session_count": len(sessions)})
     return sessions
 
 
@@ -139,7 +139,7 @@ def get_available_drivers(year: int, gp: str, session: str) -> List[Dict[str, st
     # Sort alphabetically by code
     drivers.sort(key=lambda x: x['code'])
 
-    logger.debug("Drivers found", extra={"season": year, "driver_count": len(drivers)})
+    logger.debug("Drivers found", extra={"driver_count": len(drivers)})
     return drivers
 
 
@@ -183,7 +183,7 @@ def get_lap_times(year: int, gp: str, session: str, drivers: List[str]) -> List[
         logger.debug("No lap data found for the requested drivers")
         return []
 
-    logger.debug("Lap data found", extra={"season": year, "lap_count": len(laps), "driver_count": len(drivers)})
+    logger.debug("Lap data found", extra={"lap_count": len(laps), "driver_count": len(drivers)})
 
     # Retain timed invalid laps for the chart toggle. Telemetry availability
     # is checked only when the user requests the actual trace.
@@ -219,7 +219,7 @@ def get_lap_times(year: int, gp: str, session: str, drivers: List[str]) -> List[
                 'compound': compound
             })
 
-    logger.debug("Lap times found", extra={"season": year, "lap_count": len(result)})
+    logger.debug("Lap times found", extra={"lap_count": len(result)})
     return result
 
 
