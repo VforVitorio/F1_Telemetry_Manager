@@ -190,7 +190,7 @@ def test_http_and_mcp_specialists_receive_the_same_observed_frame(tmp_path, monk
 
     def predict(state, frame):
         observed.append(frame)
-        return SimpleNamespace(sc_prob_3lap=0.25)
+        return SimpleNamespace(sc_prob_3lap=0.25, overtake_prob=None, threat_level="HIGH")
 
     agent = ModuleType("src.agents.race_situation_agent")
     agent.run_race_situation_agent_from_state = predict
@@ -203,8 +203,9 @@ def test_http_and_mcp_specialists_receive_the_same_observed_frame(tmp_path, monk
         response = client.post("/api/v1/strategy/situation", json={"lap_state": state})
 
     assert response.status_code == 200
-    assert response.json() == {"agent": "situation", "result": {"sc_prob_3lap": 0.25}}
-    assert json.loads(predict_situation("Qatar", "NOR", 10)) == {"sc_prob_3lap": 0.25}
+    expected = {"sc_prob_3lap": 0.25, "overtake_prob": None, "threat_level": "HIGH"}
+    assert response.json() == {"agent": "situation", "result": expected}
+    assert json.loads(predict_situation("Qatar", "NOR", 10)) == expected
     http_frame, mcp_frame = observed
     assert http_frame["GP_Name"].tolist() == ["Lusail", "Lusail"]
     assert http_frame["LapNumber"].tolist() == [10, 10]
@@ -264,7 +265,7 @@ def test_tire_range_returns_predictions_from_only_the_requested_gp(monkeypatch):
     monkeypatch.setitem(sys.modules, "src.agents.tire_agent", tire_agent)
     monkeypatch.setattr(strategy, "get_laps_df", lambda _year: season)
     request = strategy.PaceRangeRequest(
-        gp="Lusail", driver="VER", lap_start=1, lap_end=2, year=2025
+        gp="Qatar", driver="VER", lap_start=1, lap_end=2, year=2025
     )
 
     result = strategy.predict_tire_range(request, laps_df=season)

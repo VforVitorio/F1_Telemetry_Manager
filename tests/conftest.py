@@ -5,9 +5,8 @@ more conventional ``src/backend``, so we add the submodule root to
 ``sys.path`` here once per session.  This mirrors what the ``backend``
 package itself does at runtime via uvicorn's working directory.
 
-Also exposes the two integration fixtures the FakeOpenAI harness needs:
-``fake_openai`` (the scripted OpenAI stub bound to loopback) and
-``chat_app_client`` (a bare FastAPI app carrying only the chat router).
+Shares the loopback provider stub and clients for the isolated chat router
+and the mounted production app.
 """
 
 import os
@@ -87,6 +86,21 @@ def fake_openai(monkeypatch):
         yield server
     finally:
         server.shutdown()
+
+
+@pytest.fixture(scope="module")
+def mounted_client():
+    """Run the production app with its lifespan and a fictional API key."""
+    from starlette.testclient import TestClient
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("F1_MCP_ENABLED", "true")
+        from backend.main import app
+
+        patch.setenv("F1_API_KEY", "fictional-local-225")
+        patch.setenv("F1_RATE_LIMIT_OFF", "1")
+        with TestClient(app, headers={"X-API-Key": "fictional-local-225"}) as client:
+            yield client
 
 
 @pytest.fixture

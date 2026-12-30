@@ -12,6 +12,7 @@ from zipfile import ZipFile
 YEARS = range(2022, 2026)
 SHA256 = "4507ecb6ccdaba59a65432bcf2645bee9473a5d7ee04e70295c420a57a353780"
 OUTPUT = Path(__file__).resolve().parents[1] / "static" / "telemetry_index.json"
+METADATA_OUTPUT = OUTPUT.with_name("historical_metadata.json")
 SESSION_TABLES = {
     "FP1": "free-practice-1",
     "FP2": "free-practice-2",
@@ -129,6 +130,53 @@ def event_aliases(year, gp_id, gp, country_count):
     return sorted(aliases)
 
 
+def build_metadata(archive):
+    """Keep driver identities, circuit configurations and scheduled race lengths."""
+    grand_prix = {row["id"]: row for row in read_rows(archive, "grands-prix")}
+    races = [row for row in read_rows(archive, "races") if int(row["year"]) in YEARS]
+    drivers = {row["id"]: row for row in read_rows(archive, "drivers")}
+    race_years = {race["id"]: race["year"] for race in races}
+    entrants = {str(year): set() for year in YEARS}
+    for results in read_session_results(archive, race_years).values():
+        for race_id, rows in results.items():
+            entrants[race_years[race_id]].update(row["driverId"] for row in rows)
+
+    rosters = {}
+    for year, driver_ids in entrants.items():
+        roster = defaultdict(set)
+        for driver_id in driver_ids:
+            row = drivers[driver_id]
+            code = row["abbreviation"]
+            if len(code) == 3 and code.isascii() and code.isalpha():
+                roster[code].update(row[key] for key in ("name", "lastName", "fullName") if row[key])
+        rosters[year] = {code: sorted(names) for code, names in roster.items()}
+
+    events = {str(year): {} for year in YEARS}
+    scheduled_laps = {str(year): {} for year in YEARS}
+    lengths = defaultdict(dict)
+    for race in races:
+        gp_id = race["grandPrixId"]
+        event = "Mexico City Grand Prix" if gp_id == "mexico" else grand_prix[gp_id]["fullName"]
+        layout = race["circuitLayoutId"]
+        length = round(float(race["courseLength"]) * 1000)
+        if lengths[layout].setdefault(race["year"], length) != length:
+            raise ValueError(f"Inconsistent length for circuit layout {layout} in {race['year']}")
+        events[race["year"]][event] = layout
+        # F1DB records scheduledLaps separately when a race ran short. For the
+        # other events use the minimum race distance and the circuit length.
+        # Recheck counts against Formula 1's event pages when extending YEARS.
+        minimum_distance_m = 260_000 if gp_id == "monaco" else 305_000
+        scheduled_laps[race["year"]][event] = (
+            int(race["scheduledLaps"]) if race["scheduledLaps"] else minimum_distance_m // length + 1
+        )
+    return {
+        "drivers": rosters,
+        "events": events,
+        "circuit_lengths_m": lengths,
+        "scheduled_laps": scheduled_laps,
+    }
+
+
 def build_index(archive):
     """Reduce F1DB rows to chronological events and code-sorted session rosters."""
     grand_prix = {row["id"]: row for row in read_rows(archive, "grands-prix")}
@@ -190,17 +238,34 @@ def main():
     """Verify the release archive and write reproducible UTF-8 JSON."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="F1DB v2026.23.0 CSV zip")
-    parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--metadata-output", type=Path)
     args = parser.parse_args()
     with args.archive.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != SHA256:
             parser.error("F1DB archive SHA-256 does not match the pinned release")
 
     with ZipFile(args.archive) as archive:
-        index = build_index(archive)
-    with args.output.open("w", encoding="utf-8", newline="\n") as stream:
-        json.dump(index, stream, ensure_ascii=False, separators=(",", ":"))
-        stream.write("\n")
+        if args.output or not args.metadata_output:
+            with (args.output or OUTPUT).open("w", encoding="utf-8", newline="\n") as stream:
+                json.dump(build_index(archive), stream, ensure_ascii=False, separators=(",", ":"))
+                stream.write("\n")
+        if args.metadata_output or not args.output:
+            metadata = build_metadata(archive)
+            metadata["source"] = {
+                "attribution": "F1DB and its contributors",
+                "release": "v2026.23.0",
+                "license": "https://creativecommons.org/licenses/by/4.0/",
+                "archive_sha256": SHA256,
+                "changes": "Selected 2022–2025 entrants, layout lengths and scheduled race laps.",
+                "schedule_verification_url": "https://www.formula1.com/en/racing",
+            }
+            path = args.metadata_output or METADATA_OUTPUT
+            path.write_text(
+                json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
 
 
 if __name__ == "__main__":

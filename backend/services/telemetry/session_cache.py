@@ -20,11 +20,14 @@ race session with telemetry is hundreds of MB).
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections import OrderedDict
 from typing import Dict, Tuple
 
-import fastf1
+from .source import TelemetryNotFound, TelemetrySourceUnavailable, find_event
+
+logger = logging.getLogger(__name__)
 
 # A race session with telemetry is hundreds of MB; 2 covers the common
 # dashboard-then-comparison pattern without unbounded growth.
@@ -71,8 +74,19 @@ def get_loaded_session(year: int, gp: str, session: str):
                 _cache.move_to_end(key)
                 return _cache[key]
 
-        loaded = fastf1.get_session(year, gp, session)
-        loaded.load(telemetry=True, laps=True, weather=True)
+        event = find_event(year, gp)
+        try:
+            loaded = event.get_session(session)
+        except ValueError as exc:
+            raise TelemetryNotFound("Session not found for the requested Grand Prix.") from exc
+        try:
+            loaded.load(telemetry=True, laps=True, weather=True)
+            # FastF1 can swallow an upstream lap-load failure in load(). Check
+            # the property before publishing the session to the cache.
+            loaded.laps
+        except Exception as exc:
+            logger.warning("FastF1 session load failed", extra={"error_type": type(exc).__name__})
+            raise TelemetrySourceUnavailable("The telemetry source could not load the session.") from exc
 
         with _cache_lock:
             _cache[key] = loaded

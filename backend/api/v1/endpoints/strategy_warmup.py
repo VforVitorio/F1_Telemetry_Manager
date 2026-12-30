@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.core.gp_paths import InvalidGPError, contained_data_path, resolve_race_dir
 from backend.core.rate_limit import rate_limit
+from backend.models.http_responses import PublicError, public_errors
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/strategy", tags=["strategy"])
@@ -54,10 +55,13 @@ def _validate_warmup_gp(gp: str) -> str:
 
 @router.post(
     "/warmup",
+    operation_id="warmup_strategy",
+    response_model=WarmupResult,
     dependencies=[Depends(rate_limit("strategy-warmup", capacity=2, per_minute=2))],
     responses={
-        409: {"description": "Strategy warmup is already running on this backend."},
-        503: {"description": "The strategy cache or local models could not be prepared."},
+        **public_errors(400, 429),
+        409: {"model": PublicError, "description": "Strategy warmup is already running on this backend."},
+        503: {"model": PublicError, "description": "The strategy cache or local models could not be prepared."},
     },
 )
 def warmup(request: WarmupRequest) -> WarmupResult:

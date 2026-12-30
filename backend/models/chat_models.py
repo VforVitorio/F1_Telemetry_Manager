@@ -93,3 +93,15 @@ class HealthResponse(BaseModel):
     lm_studio_reachable: bool
     message: str
     models_available: Optional[int] = None
+
+
+class ChatModelsResponse(BaseModel):
+    """Model names currently offered by the configured provider."""
+
+    models: list[str]
+
+
+class ChatStageResponse(BaseModel):
+    """Current stage for a legacy request-ID status poll."""
+
+    stage: str

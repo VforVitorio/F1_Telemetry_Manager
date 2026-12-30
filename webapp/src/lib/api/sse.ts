@@ -22,8 +22,8 @@ export interface SseHandlers {
  *  it back out of the error message string. */
 export class SseError extends Error {
   readonly status: number
-  constructor(status: number, statusText: string) {
-    super(`SSE request failed: ${status} ${statusText}`)
+  constructor(status: number, statusText: string, detail?: string) {
+    super(detail || `SSE request failed: ${status} ${statusText}`)
     this.name = 'SseError'
     this.status = status
   }
@@ -49,7 +49,16 @@ export async function postStream(
       body: JSON.stringify(body),
       signal,
     })
-    if (!response.ok || !response.body) {
+    if (!response.ok) {
+      const errorBody: unknown = await response.json().catch(() => null)
+      const detail = (errorBody as { detail?: unknown } | null)?.detail
+      throw new SseError(
+        response.status,
+        response.statusText,
+        typeof detail === 'string' ? detail.trim() : undefined,
+      )
+    }
+    if (!response.body) {
       throw new SseError(response.status, response.statusText)
     }
 

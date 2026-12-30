@@ -45,7 +45,7 @@ jobs:
       - name: Install test dependencies
         run: uv sync --frozen --only-group ci --no-install-project
       - name: Run unit tests
-        run: uv run --frozen --no-sync pytest tests/ -v
+        run: uv run --frozen --no-sync pytest -ra tests/
 
   api-boundaries:
     name: API boundaries (parent source)
@@ -75,10 +75,18 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       - name: Install the locked backend runtime
-        run: uv sync --frozen --extra dev --no-install-project
+        run: uv sync --frozen --extra dev --group ci --no-install-project
+      - name: Type-check backend models, utilities and chatbot
+        env:
+          MYPYPATH: ${{ env.F1_PARENT_SOURCE }}
+        run: uv run --frozen --no-sync mypy
       - name: Exercise the mounted boundaries without skips
         run: |
           uv run --frozen --no-sync pytest -v --junitxml=boundary-results.xml \
+            tests/test_api_v1_contracts.py \
+            tests/test_simulation_provider.py::test_missing_inference_support_fails_before_stream \
+            tests/test_simulation_provider.py::test_optional_driver2_preserves_simulation_stream \
+            tests/test_router_contracts.py \
             tests/test_security_gp_boundaries.py \
             tests/test_security_public_errors.py \
             tests/test_rag_chat_season_scope.py \

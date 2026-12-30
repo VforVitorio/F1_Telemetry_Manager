@@ -185,6 +185,7 @@ def test_legacy_provider_read_timeout(client, fake_openai, monkeypatch, route):
 async def test_disconnect_closes_provider_socket(
     application, fake_openai, monkeypatch, route, keepalive, tool
 ):
+    from backend.core import streaming
     from backend.services.chatbot import chat_engine, llm_service
 
     sent, release, closed = Event(), Event(), Event()
@@ -206,6 +207,7 @@ async def test_disconnect_closes_provider_socket(
             closed.set()
 
     monkeypatch.setattr(llm_service, "DEFAULT_TIMEOUT", 2)
+    monkeypatch.setattr(streaming, "SSE_HEARTBEAT_SECONDS", 0.1)
     monkeypatch.setattr(_StubHandler, "_send_stream", send_keepalives)
     if route == "tool-message-stream":
         async def list_tools():
@@ -253,6 +255,9 @@ async def test_disconnect_closes_provider_socket(
                                     break
                             else:
                                 pytest.fail(f"Missing SSE stage {stage}")
+                            assert await anext(response_lines) == ""
+                            assert await anext(response_lines) == ": heartbeat"
+                            assert await anext(response_lines) == ""
                     assert await asyncio.to_thread(sent.wait, 2)
                     assert (await client.get("/health")).json() == {"status": "ok"}
                     assert not closed.is_set()

@@ -8,6 +8,9 @@ from fastapi import APIRouter, HTTPException, Query
 from typing import Dict
 import logging
 from backend.core.public_errors import DATA_ERROR, INTERNAL_ERROR
+from backend.models.http_responses import public_errors
+from backend.models.telemetry_responses import ComparisonResponse
+from backend.services.telemetry.source import TelemetrySourceUnavailable
 
 from backend.services.comparison_service import prepare_comparison_data
 from backend.services.telemetry_service import (
@@ -28,6 +31,9 @@ router = APIRouter(prefix="/comparison", tags=["comparison"])
 @router.get(
     "/compare",
     operation_id="compare_drivers",
+    response_model=ComparisonResponse,
+    response_model_exclude_unset=True,
+    responses=public_errors(404, 503, 500),
     summary="Compare two drivers' fastest-lap telemetry head-to-head",
     description=(
         "Use this tool whenever the user asks to compare two drivers, "
@@ -174,6 +180,8 @@ def compare_drivers(
         logger.info(f"Comparison data prepared successfully")
         return comparison_data
 
+    except TelemetrySourceUnavailable:
+        raise
     except ValueError as exc:
         # Handle expected errors from telemetry service (session/driver/lap not found)
         logger.warning("Comparison request rejected (%s)", type(exc).__name__)

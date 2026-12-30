@@ -25,7 +25,11 @@ from __future__ import annotations
 import json
 import logging
 from contextlib import nullcontext
+from dataclasses import is_dataclass
 from typing import Any
+
+from fastapi.encoders import jsonable_encoder
+from pydantic import BaseModel
 
 from backend.core.config import ProviderConfigurationError, STRATEGY_PROVIDER_GUIDANCE
 from backend.models.tool_schemas import is_tool_allowed
@@ -152,6 +156,11 @@ async def call_mcp_tool(
                 raise
 
     raw = getattr(result, "data", None)
+    if isinstance(raw, BaseModel) or (is_dataclass(raw) and not isinstance(raw, type)):
+        # FastMCP materializes typed OpenAPI outputs as Python objects. Use
+        # their original JSON so optional fields omitted by REST stay omitted.
+        structured = getattr(result, "structured_content", None)
+        return structured if structured is not None else jsonable_encoder(raw, exclude_unset=True)
     if raw is None:
         raw = getattr(result, "content", None)
     return _coerce_tool_payload(raw)

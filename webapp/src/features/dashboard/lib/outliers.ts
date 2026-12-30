@@ -6,16 +6,8 @@
 //  - Outlier IQR uses INDEX-based quartiles (n//4, 3n//4) on the sorted times,
 //    NOT linear-interpolation quartiles; multiplier 1.5; drivers with <4 laps
 //    are skipped (never flagged).
-//  - "Invalid" = `not is_accurate or is_pit_out_lap`. The /lap-times response
-//    does not currently include these fields, so with safe defaults every lap
-//    counts as valid → the toggle is effectively a no-op today, exactly as in
-//    Streamlit. Reading the optional fields keeps it correct if the backend
-//    later starts sending them.
 
 import type { LapTime } from '@/lib/api/telemetry'
-
-/** Lap with the (currently unsent) accuracy flags the invalid filter would use. */
-type LapWithFlags = LapTime & { is_accurate?: boolean; is_pit_out_lap?: boolean }
 
 /** Integer floor division, matching Python's `//`. */
 function floorDiv(a: number, b: number): number {
@@ -29,6 +21,7 @@ function floorDiv(a: number, b: number): number {
 export function detectOutlierIndices(laps: LapTime[]): Set<number> {
   const byDriver = new Map<string, number[]>()
   laps.forEach((lap, idx) => {
+    if (!lap.is_valid) return
     const list = byDriver.get(lap.driver) ?? []
     list.push(idx)
     byDriver.set(lap.driver, list)
@@ -51,14 +44,6 @@ export function detectOutlierIndices(laps: LapTime[]): Set<number> {
     }
   }
   return outliers
-}
-
-/** Whether a lap is "invalid" per the Streamlit rule (see parity note). */
-function isInvalid(lap: LapTime): boolean {
-  const flagged = lap as LapWithFlags
-  const accurate = flagged.is_accurate ?? true
-  const pitOut = flagged.is_pit_out_lap ?? false
-  return !accurate || pitOut
 }
 
 export interface LapFilterResult {
@@ -84,7 +69,7 @@ export function applyLapFilters(
 
   laps.forEach((lap, idx) => {
     const outlier = outlierIdx.has(idx)
-    const invalid = isInvalid(lap)
+    const invalid = !lap.is_valid
     if (invalid) invalidCount += 1
     if (!showOutliers && outlier) return
     if (!showInvalidLaps && invalid) return

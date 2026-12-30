@@ -1,11 +1,13 @@
 import logging
+from datetime import timedelta
 from typing import Dict, List
 
-import fastf1
-import numpy as np
 import pandas as pd
+from fastf1.core import DataNotLoadedError
 
 from .fastf1_client import SessionData
+from .samples import sample_distance
+from .source import TelemetryNotFound, TelemetrySourceUnavailable, find_event, load_schedule
 from .telemetry_index import indexed_drivers, indexed_event, indexed_gps
 
 logger = logging.getLogger(__name__)
@@ -26,12 +28,20 @@ def get_telemetry_data_from_db(year: int, gp: str, session: str, drivers: list):
         laps_data = laps_data.fillna(0)
         laps_data = laps_data.replace([float('inf'), float('-inf')], 0)
 
+    # Keep the raw API's numeric seconds for FastF1 duration columns.
+    laps = [
+        {
+            column: value.total_seconds() if isinstance(value, timedelta) else value
+            for column, value in lap.items()
+        }
+        for lap in laps_data.to_dict("records")
+    ]
     return {
         "year": year,
         "gp": gp,
         "session": session,
         "drivers": drivers,
-        "laps": laps_data.to_dict('records') if not laps_data.empty else []
+        "laps": laps
     }
 
 
@@ -49,17 +59,10 @@ def get_available_gps(year: int) -> List[str]:
     if indexed is not None:
         return indexed
 
-    try:
-        schedule = fastf1.get_event_schedule(year)
-        # Filter events that are GPs (exclude testing)
-        gp_events = schedule[schedule['EventFormat'] != 'testing']
-        # Get unique event names
-        gp_names = gp_events['EventName'].unique().tolist()
-        print(f"Grand Prixs found: {len(gp_names)}")
-        return gp_names
-    except Exception as exc:
-        print(f"Grand Prix schedule lookup failed ({type(exc).__name__})")
-        return []
+    schedule = load_schedule(year)
+    gp_names = schedule['EventName'].dropna().unique().tolist()
+    logger.debug("Grand Prix schedule found", extra={"event_count": len(gp_names)})
+    return gp_names
 
 
 def get_available_sessions(year: int, gp: str) -> List[str]:
@@ -77,30 +80,26 @@ def get_available_sessions(year: int, gp: str) -> List[str]:
     if indexed is not None:
         return list(indexed["sessions"])
 
-    try:
-        # Standard F1 sessions including Sprint format
-        # FP1, FP2, FP3: Free Practice sessions
-        # Q: Qualifying
-        # SQ: Sprint Qualifying (only for Sprint weekends)
-        # S: Sprint Race (only for Sprint weekends)
-        # R: Main Race
-        session_names = ['FP1', 'FP2', 'FP3', 'SQ', 'Q', 'S', 'R']
+    # Standard F1 sessions including Sprint format
+    # FP1, FP2, FP3: Free Practice sessions
+    # Q: Qualifying
+    # SQ: Sprint Qualifying (only for Sprint weekends)
+    # S: Sprint Race (only for Sprint weekends)
+    # R: Main Race
+    session_names = ['FP1', 'FP2', 'FP3', 'SQ', 'Q', 'S', 'R']
 
-        event = fastf1.get_event(year, gp)
-        sessions = []
-        for session_name in session_names:
-            try:
-                session = event.get_session(session_name)
-                if session is not None:
-                    sessions.append(session_name)
-            except ValueError:
-                continue
+    event = find_event(year, gp)
+    sessions = []
+    for session_name in session_names:
+        try:
+            session = event.get_session(session_name)
+            if session is not None:
+                sessions.append(session_name)
+        except ValueError:
+            continue
 
-        print(f"Available sessions found: {len(sessions)}")
-        return sessions if sessions else ['FP1', 'FP2', 'FP3', 'Q', 'R']
-    except Exception as exc:
-        print(f"Session lookup failed ({type(exc).__name__})")
-        return ['FP1', 'FP2', 'FP3', 'Q', 'R']
+    logger.debug("Available sessions found", extra={"session_count": len(sessions)})
+    return sessions
 
 
 def get_available_drivers(year: int, gp: str, session: str) -> List[Dict[str, str]]:
@@ -119,42 +118,53 @@ def get_available_drivers(year: int, gp: str, session: str) -> List[Dict[str, st
     if indexed is not None:
         return indexed
 
-    try:
-        session_data = SessionData(year=year, circuit=gp, current_session=session)
-        laps = session_data.session_data.laps
+    session_data = SessionData(year=year, circuit=gp, current_session=session)
+    laps = session_data.session_data.laps
 
-        if laps.empty:
-            print("No lap data found")
-            return []
-
-        # Get unique drivers
-        drivers = []
-        unique_drivers = laps['Driver'].unique()
-
-        for driver_code in unique_drivers:
-            # Try to get full driver name
-            driver_info = laps[laps['Driver'] == driver_code].iloc[0]
-            full_name = driver_info.get('FullName', driver_code)
-
-            # Extract last name if available
-            if isinstance(full_name, str) and ' ' in full_name:
-                last_name = full_name.split()[-1]
-            else:
-                last_name = driver_code
-
-            drivers.append({
-                'code': driver_code,
-                'name': last_name
-            })
-
-        # Sort alphabetically by code
-        drivers.sort(key=lambda x: x['code'])
-
-        print(f"Drivers found: {len(drivers)}")
-        return drivers
-    except Exception as exc:
-        print(f"Driver lookup failed ({type(exc).__name__})")
+    if laps.empty:
+        logger.debug("No lap data found")
         return []
+
+    # Get unique drivers
+    drivers = []
+    unique_drivers = laps['Driver'].unique()
+
+    for driver_code in unique_drivers:
+        # Try to get full driver name
+        driver_info = laps[laps['Driver'] == driver_code].iloc[0]
+        full_name = driver_info.get('FullName', driver_code)
+
+        # Extract last name if available
+        if isinstance(full_name, str) and ' ' in full_name:
+            last_name = full_name.split()[-1]
+        else:
+            last_name = driver_code
+
+        drivers.append({
+            'code': driver_code,
+            'name': last_name
+        })
+
+    # Sort alphabetically by code
+    drivers.sort(key=lambda x: x['code'])
+
+    logger.debug("Drivers found", extra={"driver_count": len(drivers)})
+    return drivers
+
+
+def _lap_flag(lap: pd.Series, name: str) -> bool:
+    value = lap.get(name)
+    return bool(value) if pd.notna(value) else False
+
+
+def _lap_is_valid(lap: pd.Series) -> bool:
+    """Keep the clean-lap criteria independent of FastF1's personal best."""
+    return (
+        _lap_flag(lap, "IsAccurate")
+        and not _lap_flag(lap, "Deleted")
+        and pd.isna(lap.get("PitInTime"))
+        and pd.isna(lap.get("PitOutTime"))
+    )
 
 
 def get_lap_times(year: int, gp: str, session: str, drivers: List[str]) -> List[Dict]:
@@ -170,79 +180,56 @@ def get_lap_times(year: int, gp: str, session: str, drivers: List[str]) -> List[
     Returns:
         List of dicts with lap time data for each driver
     """
-    try:
-        # Use SessionData class with drivers parameter
-        session_data = SessionData(year=year, circuit=gp, current_session=session, drivers=drivers)
+    # Use SessionData class with drivers parameter
+    session_data = SessionData(year=year, circuit=gp, current_session=session, drivers=drivers)
 
-        # Use the get_driver_lap_times method to get filtered laps
-        laps = session_data.get_driver_lap_times(drivers=drivers)
+    # Use the get_driver_lap_times method to get filtered laps
+    laps = session_data.get_driver_lap_times(drivers=drivers)
 
-        if laps.empty:
-            print("No lap data found for the requested drivers")
-            return []
-
-        print(f"Found {len(laps)} total laps for {len(drivers)} requested drivers")
-
-        # Filter for valid laps with telemetry
-        # Only include laps that:
-        # 1. Have accurate timing (IsAccurate == True)
-        # 2. Have a valid lap time
-        # 3. Are not pit entry laps (PitInTime is NaN)
-        # 4. Are not pit exit laps (PitOutTime is NaN)
-        laps_filtered = laps.loc[
-            (laps['IsAccurate'] == True) &
-            (laps['LapTime'].notna()) &
-            (laps['PitOutTime'].isna()) &
-            (laps['PitInTime'].isna())
-        ]
-
-        print(f"Filtered to {len(laps_filtered)} valid laps (excluded pit laps and inaccurate laps)")
-
-        # NOTE (perf): the previous per-lap telemetry validation loop
-        # (`lap.get_car_data()` for EVERY candidate lap, ~50-150 pandas slices per
-        # request, 5-20s on its own even with the session cached) was removed. It
-        # only pre-filtered laps that lack complete telemetry — a guard the UI now
-        # handles gracefully: /lap-telemetry returns {} for such a lap and the
-        # dashboard shows a "pick another lap" notice (since #34). The cheap
-        # IsAccurate + LapTime + no-pit filter above is sufficient to build the
-        # chart, and dropping this loop is the single biggest lap-times speedup.
-        result = []
-
-        # Iterate through filtered laps
-        for _, lap in laps_filtered.iterrows():
-            # Convert LapTime to seconds
-            lap_time_seconds = None
-            if pd.notna(lap.get('LapTime')):
-                try:
-                    lap_time_td = lap['LapTime']
-                    lap_time_seconds = lap_time_td.total_seconds()
-                except AttributeError:
-                    logger.warning(
-                        "Skipping lap with unsupported LapTime type %s",
-                        type(lap['LapTime']).__name__,
-                    )
-
-            if lap_time_seconds:
-                # Get compound (tyre type) - convert to lowercase for consistency
-                compound = lap.get('Compound', 'UNKNOWN')
-                if pd.notna(compound):
-                    compound = str(compound).lower()
-                else:
-                    compound = 'unknown'
-
-                result.append({
-                    'driver': lap['Driver'],
-                    'lap_number': int(lap['LapNumber']),
-                    'lap_time': lap_time_seconds,
-                    'is_valid': bool(lap.get('IsPersonalBest', False)),
-                    'compound': compound
-                })
-
-        print(f"Lap times found: {len(result)} laps for {len(drivers)} drivers")
-        return result
-    except Exception as exc:
-        print(f"Lap time lookup failed ({type(exc).__name__})")
+    if laps.empty:
+        if not session_data.session_data.laps.empty:
+            raise TelemetryNotFound("No laps for the requested drivers in this session.")
+        logger.debug("No lap data found for the requested drivers")
         return []
+
+    logger.debug("Lap data found", extra={"lap_count": len(laps), "driver_count": len(drivers)})
+
+    # Retain timed invalid laps for the chart toggle. Telemetry availability
+    # is checked only when the user requests the actual trace.
+    result = []
+
+    for _, lap in laps.loc[laps["LapTime"].notna()].iterrows():
+        # Convert LapTime to seconds
+        lap_time_seconds = None
+        if pd.notna(lap.get('LapTime')):
+            try:
+                lap_time_td = lap['LapTime']
+                lap_time_seconds = lap_time_td.total_seconds()
+            except AttributeError:
+                logger.warning(
+                    "Skipping lap with unsupported LapTime type %s",
+                    type(lap['LapTime']).__name__,
+                )
+
+        if lap_time_seconds:
+            # Get compound (tyre type) - convert to lowercase for consistency
+            compound = lap.get('Compound', 'UNKNOWN')
+            if pd.notna(compound):
+                compound = str(compound).lower()
+            else:
+                compound = 'unknown'
+
+            result.append({
+                'driver': lap['Driver'],
+                'lap_number': int(lap['LapNumber']),
+                'lap_time': lap_time_seconds,
+                'is_valid': _lap_is_valid(lap),
+                'is_personal_best': _lap_flag(lap, 'IsPersonalBest'),
+                'compound': compound
+            })
+
+    logger.debug("Lap times found", extra={"lap_count": len(result)})
+    return result
 
 
 def get_lap_telemetry(year: int, gp: str, session: str, driver: str, lap_number: int) -> Dict:
@@ -267,14 +254,14 @@ def get_lap_telemetry(year: int, gp: str, session: str, driver: str, lap_number:
         laps = session_data.get_driver_lap_times(drivers=[driver])
 
         if laps.empty:
-            print("No lap data found for the requested driver")
+            logger.debug("No lap data found for the requested driver")
             return {}
 
         # Filter for the specific lap number
         lap = laps[laps['LapNumber'] == lap_number]
 
         if lap.empty:
-            print("Requested lap was not found")
+            logger.debug("Requested lap was not found")
             return {}
 
         # Get the lap data
@@ -283,7 +270,7 @@ def get_lap_telemetry(year: int, gp: str, session: str, driver: str, lap_number:
         # Check if this is a valid lap (not in/out lap)
         # Skip laps that are pit laps or out laps as they often don't have complete telemetry
         if pd.notna(lap_data.get('PitInTime')) or pd.notna(lap_data.get('PitOutTime')):
-            print("Requested lap is a pit lap; telemetry may be incomplete")
+            logger.debug("Requested lap is a pit lap; telemetry may be incomplete")
             # Continue anyway but user should be aware
 
         # Try to get telemetry for the lap with error handling
@@ -292,78 +279,22 @@ def get_lap_telemetry(year: int, gp: str, session: str, driver: str, lap_number:
         try:
             # get_car_data() returns car telemetry without interpolation issues
             telemetry = lap_data.get_car_data()
-        except AttributeError as exc:
-            print(f"Car telemetry is unavailable ({type(exc).__name__})")
-            return {}
-        except Exception as exc:
-            print(f"Car telemetry retrieval failed ({type(exc).__name__})")
+        except DataNotLoadedError as exc:
+            logger.warning("Car telemetry retrieval failed", extra={"error_type": type(exc).__name__})
+            raise TelemetrySourceUnavailable("The telemetry source could not load car samples.") from exc
+        except KeyError:
+            # FastF1 has car data for the session, but no trace for this car.
             return {}
 
         if telemetry is None or telemetry.empty:
-            print("No telemetry data found for the requested lap")
+            logger.debug("No telemetry data found for the requested lap")
             return {}
 
-        # Add distance if not present (get_car_data doesn't always include it)
-        # Priority: 1) FastF1's Distance, 2) Calculate from GPS, 3) Calculate from Speed and Time
-        if 'Distance' not in telemetry.columns or telemetry['Distance'].isna().all():
-            # Fallback 1: Calculate from GPS coordinates if available
-            try:
-                if 'X' in telemetry.columns and 'Y' in telemetry.columns:
-                    # Filter out NaN values
-                    mask = ~telemetry['X'].isna() & ~telemetry['Y'].isna()
-
-                    if mask.sum() > 0:
-                        # Convert mm to meters
-                        x_m = telemetry.loc[mask, 'X'].to_numpy() / 1000
-                        y_m = telemetry.loc[mask, 'Y'].to_numpy() / 1000
-
-                        # Calculate cumulative distance from GPS coordinates (Euclidean distance)
-                        distances = np.sqrt(np.diff(x_m)**2 + np.diff(y_m)**2)
-                        cumulative_distance = np.insert(np.cumsum(distances), 0, 0)
-
-                        # Assign back to telemetry DataFrame
-                        telemetry.loc[mask, 'Distance'] = cumulative_distance
-                        print("Calculated distance from GPS")
-                    else:
-                        # GPS exists but no valid data - try Speed/Time fallback
-                        raise ValueError("No valid GPS data")
-                else:
-                    # No GPS columns - try Speed/Time fallback
-                    raise ValueError("No GPS columns available")
-            except Exception:
-                # Fallback 2: Calculate from Speed and Time when GPS is not available
-                print("GPS telemetry unavailable; trying Speed/Time distance fallback")
-                try:
-                    if 'Speed' in telemetry.columns and 'Time' in telemetry.columns:
-                        # Convert speed from km/h to m/s
-                        speed_ms = telemetry['Speed'] / 3.6
-
-                        # Calculate time differences in seconds
-                        if pd.api.types.is_timedelta64_dtype(telemetry['Time']):
-                            time_seconds = telemetry['Time'].dt.total_seconds()
-                        else:
-                            time_seconds = telemetry['Time']
-
-                        # Calculate distance increments (speed * time_diff)
-                        time_diff = time_seconds.diff().fillna(0)
-                        distance_increments = speed_ms * time_diff
-
-                        # Cumulative distance
-                        telemetry['Distance'] = distance_increments.cumsum()
-                        print("Calculated distance from Speed/Time")
-                    else:
-                        print("Cannot calculate distance because Speed or Time is missing")
-                        return {}
-                except Exception as exc:
-                    logger.warning("Distance fallback failed (%s)", type(exc).__name__)
-                    return {}
-
-        # Verify we have minimum required columns
-        required_columns = ['Speed']
-        missing_cols = [col for col in required_columns if col not in telemetry.columns]
-        if missing_cols:
-            print(f"Telemetry is missing {len(missing_cols)} required columns")
+        if "Speed" not in telemetry:
+            logger.warning("Missing speed channel")
             return {}
+        # Assign to a new frame because FastF1 sessions are shared across requests.
+        telemetry = telemetry.assign(Distance=sample_distance(telemetry, speed_fallback=True))
 
         # Convert telemetry to dict format
         # Clean NaN and inf values
@@ -395,12 +326,14 @@ def get_lap_telemetry(year: int, gp: str, session: str, driver: str, lap_number:
 
         # Verify we actually got data
         if not result['distance'] or not result['speed']:
-            print("Telemetry data is empty after processing")
+            logger.debug("Telemetry data is empty after processing")
             return {}
 
-        print(f"Telemetry data retrieved: {len(result['distance'])} points")
+        logger.debug("Telemetry samples retrieved", extra={"sample_count": len(result["distance"])})
         return result
 
+    except (TelemetryNotFound, TelemetrySourceUnavailable):
+        raise
     except Exception as exc:
         logger.error("Telemetry request failed (%s)", type(exc).__name__)
-        return {}
+        raise

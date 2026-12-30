@@ -1,9 +1,8 @@
-# API reference, moved
+# Telemetry API
 
-The authoritative FastAPI reference now lives at the repo-root
-[`docs/backend-api.md`](../../../docs/backend-api.md). This file stays
-as a pointer so existing links do not 404; it will be removed once the
-release notes have migrated.
+The [F1 StratLab API guide](https://github.com/VforVitorio/F1-StratLab/blob/main/docs/pages/backend-api.md)
+lists the REST routes, authentication settings and stream formats. For the
+running version, open `/docs` or read `/openapi.json` on the backend.
 
 ## Simulation request compatibility
 

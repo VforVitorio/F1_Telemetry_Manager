@@ -68,10 +68,8 @@ with patch("requests.sessions.Session.request") as request:
         plain = client.post("/chat/stream", json={"text": "hello"})
         assert plain.status_code == 200 and "Set F1_LLM_PROVIDER" in plain.text
         sse = client.post("/chat/tool-message-stream", json={"text": "hello"})
-        assert sse.status_code == 200 and "text/event-stream" in sse.headers["content-type"]
-        frames = [json.loads(line[6:]) for line in sse.text.splitlines() if line.startswith("data: ")]
-        assert len(frames) == 2 and frames[0]["token"] == frames[1]["error"]
-        assert "Set F1_LLM_PROVIDER" in frames[1]["error"]
+        assert sse.status_code == 503 and "application/json" in sse.headers["content-type"]
+        assert "Set F1_LLM_PROVIDER" in sse.json()["detail"]
         tools.assert_not_called()
     assert llm_service.COMPLETIONS_URL is None and llm_service.MODELS_URL is None
     request.assert_not_called()
@@ -143,6 +141,38 @@ def _prompt_data(message):
     assert content.count(start) == content.count(end) == 1
     _, _, body = content.partition(start)
     return json.loads(body.partition(end)[0])
+
+
+def test_image_retry_reuses_summary_and_report_evidence(fake_openai, chat_app_client):
+    from backend.services.chatbot.llm_service import _RECENT_HISTORY_MESSAGES
+
+    turns = [
+        {"role": ("user" if i % 2 == 0 else "assistant"), "content": f"Turn {i}"}
+        for i in range(_RECENT_HISTORY_MESSAGES + 2)
+    ]
+    fake_openai.push_text("Summary of the first two turns")
+    fake_openai.push_error(400, "The model has no vision support")
+    fake_openai.push_text("Text fallback")
+
+    response = chat_app_client.post(
+        f"{CHAT}/message",
+        json={
+            "text": "Summarize the result",
+            "image": "data:image/png;base64,AA==",
+            "chat_history": [*turns, REPORT_ENTRY],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["response"].startswith("Text fallback")
+    compression, vision, retry = [request["messages"] for request in fake_openai.requests]
+    assert compression[1:-1] == turns[:2]
+    assert vision[:-1] == retry[:-1]
+    assert retry[1]["role"] == "assistant"
+    assert retry[2:-1] == turns[2:]
+    assert retry[-1]["role"] == "user"
+    assert retry[-1]["content"].startswith(vision[-1]["content"][0]["text"])
+    assert _prompt_data(retry[-1]) == {"tool_results": [EXPECTED_TOOL_EVIDENCE]}
 
 
 @pytest.mark.parametrize("route", ["message", "stream"])
@@ -291,6 +321,16 @@ def test_chat_openapi_operations_are_typed_and_have_operation_ids():
     app = FastAPI()
     app.include_router(chat.router, prefix="/api/v1")
     schema = app.openapi()
+
+    stream = schema["paths"][f"{CHAT}/stream"]["post"]
+    tool_stream = schema["paths"][f"{CHAT}/tool-message-stream"]["post"]
+    assert stream["operationId"] == "stream_chat_message"
+    assert tool_stream["operationId"] == "stream_chat_tool_message"
+    assert set(stream["responses"]["200"]["content"]) == {"text/plain"}
+    assert set(tool_stream["responses"]["200"]["content"]) == {"text/event-stream"}
+    assert tool_stream["responses"]["503"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/PublicError"
+    }
 
     for path, methods in schema["paths"].items():
         for method, operation in methods.items():
