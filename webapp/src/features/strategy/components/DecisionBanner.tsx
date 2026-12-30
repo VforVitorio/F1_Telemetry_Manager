@@ -56,37 +56,83 @@ export interface DecisionBannerProps {
  * omits them), so each block below is independently gated on its own data.
  */
 export function DecisionBanner({ result, lapState, rival, onDownloadJson }: DecisionBannerProps) {
+  return (
+    <Card elevation="glow" className="grid grid-cols-1 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <DecisionHeadline
+        result={result}
+        lapState={lapState}
+        rival={rival}
+        onDownloadJson={onDownloadJson}
+      />
+      <div className="flex flex-col gap-3 p-5 xl:border-l border-hairline">
+        <p className="font-mono text-[11px] uppercase tracking-widest text-fg-4">
+          Monte Carlo · 500 samples
+        </p>
+        <ScoresPlot scores={result.scenario_scores} chosenAction={result.action} />
+      </div>
+    </Card>
+  )
+}
+
+interface DecisionHeadlineProps {
+  result: Pick<
+    StrategyRecommendation,
+    | 'action'
+    | 'confidence'
+    | 'pace_mode'
+    | 'target_lap_time_s'
+    | 'risk_posture'
+    | 'pit_lap_target'
+    | 'compound_next'
+    | 'undercut_target'
+    | 'expected_stint_end'
+  >
+  lapState: {
+    lap_number: LapState['lap_number']
+    session_meta: Pick<LapState['session_meta'], 'total_laps' | 'gp_name' | 'year'>
+  }
+  rival?: string
+  onDownloadJson?: () => void
+}
+
+/** The recommendation, confidence and pit plan from the decision banner. */
+export function DecisionHeadline({
+  result,
+  lapState,
+  rival,
+  onDownloadJson,
+}: DecisionHeadlineProps) {
   const hasPitPlan =
     result.pit_lap_target != null || result.compound_next != null || result.undercut_target != null
 
   return (
-    <Card elevation="glow" className="grid grid-cols-1 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-      <div className="flex flex-col gap-5 p-6">
-        <div className="flex flex-col gap-1">
-          <p className="font-mono text-xs uppercase tracking-widest text-fg-4">
-            Lap {lapState.lap_number} / {lapState.session_meta.total_laps} ·{' '}
-            {lapState.session_meta.gp_name} {lapState.session_meta.year}
+    <div className="flex flex-col gap-5 p-6">
+      <div className="flex flex-col gap-1">
+        <p className="font-mono text-xs uppercase tracking-widest text-fg-4">
+          Lap {lapState.lap_number} / {lapState.session_meta.total_laps} ·{' '}
+          {lapState.session_meta.gp_name} {lapState.session_meta.year}
+        </p>
+        {rival ? (
+          <p className="text-xs uppercase tracking-widest text-fg-3">
+            Battling{' '}
+            <span
+              className="font-mono font-semibold"
+              style={{ color: getDriverTextColor(rival, DRIVER_COLOR_YEAR) }}
+            >
+              {rival}
+            </span>
           </p>
-          {rival ? (
-            <p className="text-xs uppercase tracking-widest text-fg-3">
-              Battling{' '}
-              <span
-                className="font-mono font-semibold"
-                style={{ color: getDriverTextColor(rival, DRIVER_COLOR_YEAR) }}
-              >
-                {rival}
-              </span>
-            </p>
-          ) : null}
-        </div>
+        ) : null}
+      </div>
 
-        <div className="flex items-center justify-between gap-4">
-          <ActionBadge action={result.action} size="hero" />
-          <div className="flex items-center gap-3">
-            <div className="flex flex-col items-center gap-1">
-              <ConfidenceDial value={result.confidence} />
-              <span className="text-[10px] uppercase tracking-widest text-fg-4">self-assessed</span>
-            </div>
+      <div className="flex items-center justify-between gap-4">
+        <ActionBadge action={result.action} size="hero" />
+        <div className="flex items-center gap-3">
+          <div className="flex flex-col items-center gap-1">
+            <ConfidenceDial value={result.confidence} />
+            <span className="text-[10px] uppercase tracking-widest text-fg-4">self-assessed</span>
+          </div>
+          {onDownloadJson && (
             <Button
               variant="ghost"
               size="sm"
@@ -95,61 +141,54 @@ export function DecisionBanner({ result, lapState, rival, onDownloadJson }: Deci
             >
               <Download className="size-4" aria-hidden="true" />
             </Button>
-          </div>
+          )}
         </div>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-2 font-mono text-sm">
-          <span className="font-semibold tracking-wide text-fg-1">{result.pace_mode}</span>
-          {result.target_lap_time_s != null ? (
-            <span className="tabular-nums text-fg-3">
-              · TARGET {result.target_lap_time_s.toFixed(3)}s
-            </span>
-          ) : null}
-          <Pill tone={riskPostureTone(result.risk_posture)} className="ml-auto">
-            {result.risk_posture}
-          </Pill>
-        </div>
+      <div className="flex flex-wrap items-center gap-2 font-mono text-sm">
+        <span className="font-semibold tracking-wide text-fg-1">{result.pace_mode}</span>
+        {result.target_lap_time_s != null ? (
+          <span className="tabular-nums text-fg-3">
+            · TARGET {result.target_lap_time_s.toFixed(3)}s
+          </span>
+        ) : null}
+        <Pill tone={riskPostureTone(result.risk_posture)} className="ml-auto">
+          {result.risk_posture}
+        </Pill>
+      </div>
 
-        {hasPitPlan ? (
-          <div className="flex flex-col gap-1 rounded-lg bg-bg-4/60 px-3 py-2.5">
-            <div className="flex flex-wrap items-center gap-2 text-sm text-fg-2">
-              {result.pit_lap_target != null ? (
-                <span>
-                  Box lap{' '}
-                  <span className="font-mono font-semibold text-fg-1">{result.pit_lap_target}</span>
+      {hasPitPlan ? (
+        <div className="flex flex-col gap-1 rounded-lg bg-bg-4/60 px-3 py-2.5">
+          <div className="flex flex-wrap items-center gap-2 text-sm text-fg-2">
+            {result.pit_lap_target != null ? (
+              <span>
+                Box lap{' '}
+                <span className="font-mono font-semibold text-fg-1">{result.pit_lap_target}</span>
+              </span>
+            ) : null}
+            {result.compound_next ? (
+              <>
+                <span aria-hidden="true">→</span>
+                <CompoundPill compound={result.compound_next} />
+              </>
+            ) : null}
+            {result.undercut_target ? (
+              <span>
+                undercut{' '}
+                <span
+                  className="font-mono font-semibold"
+                  style={{ color: getDriverTextColor(result.undercut_target, DRIVER_COLOR_YEAR) }}
+                >
+                  {result.undercut_target}
                 </span>
-              ) : null}
-              {result.compound_next ? (
-                <>
-                  <span aria-hidden="true">→</span>
-                  <CompoundPill compound={result.compound_next} />
-                </>
-              ) : null}
-              {result.undercut_target ? (
-                <span>
-                  undercut{' '}
-                  <span
-                    className="font-mono font-semibold"
-                    style={{ color: getDriverTextColor(result.undercut_target, DRIVER_COLOR_YEAR) }}
-                  >
-                    {result.undercut_target}
-                  </span>
-                </span>
-              ) : null}
-            </div>
-            {result.expected_stint_end != null ? (
-              <p className="text-xs text-fg-3">stint ends ~lap {result.expected_stint_end}</p>
+              </span>
             ) : null}
           </div>
-        ) : null}
-      </div>
-
-      <div className="flex flex-col gap-3 p-5 xl:border-l border-hairline">
-        <p className="font-mono text-[11px] uppercase tracking-widest text-fg-4">
-          Monte Carlo · 500 samples
-        </p>
-        <ScoresPlot scores={result.scenario_scores} chosenAction={result.action} />
-      </div>
-    </Card>
+          {result.expected_stint_end != null ? (
+            <p className="text-xs text-fg-3">stint ends ~lap {result.expected_stint_end}</p>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   )
 }

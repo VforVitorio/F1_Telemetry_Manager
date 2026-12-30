@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type { ReplayStatus, TrackMode } from './replay/types'
+import type { ReplaySpeed, ReplayStatus, TrackMode } from './replay/types'
 
 // Comparison replay UI state (Zustand). Holds ONLY view/transport preferences and
 // the coarse replay lifecycle — NOT the playhead time (that lives in a ref inside
@@ -11,8 +11,7 @@ import type { ReplayStatus, TrackMode } from './replay/types'
 // speed/loop/trackMode persist as preferences (like the Dashboard's chartLayout);
 // `status` always resets to 'ready' on load.
 
-export const REPLAY_SPEEDS = [0.25, 0.5, 1, 2] as const
-export type ReplaySpeed = (typeof REPLAY_SPEEDS)[number]
+export { REPLAY_SPEEDS, type ReplaySpeed } from './replay/types'
 
 interface ReplayState {
   /** Coarse lifecycle within a loaded comparison; set by useReplayClock. */

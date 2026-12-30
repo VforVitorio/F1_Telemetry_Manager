@@ -3,6 +3,19 @@
 Local telemetry SPA for the post-race web surface. It replaced the former
 Streamlit UI; the FastAPI backend is shared with the parent F1 StratLab repo.
 
+## First visit
+
+On Home, choose **Start** to explore the app or **Skip** to go straight to work.
+**Help** reopens the six examples from any page. The tour uses local 2025 data.
+It leaves your session and chat draft in place. In the live Chat page, clicking
+an example sends it immediately.
+
+To remember a real session, choose **Set up session** on Home. Pick a year,
+Grand Prix and session, optionally add drivers, then choose **Apply**. This
+browser restores the selection on Home. Shared links keep their own settings.
+Strategy accepts 2025 sessions only. In Comparison, choose **Compare** when
+you want to load the results.
+
 ## Stack
 
 React 19 · Vite · TypeScript (strict) · Vitest · oxlint · Prettier · Bun (package manager).

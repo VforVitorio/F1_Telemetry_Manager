@@ -1,4 +1,12 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import {
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+  type Ref,
+} from 'react'
 import {
   type LucideIcon,
   ArrowRightLeft,
@@ -6,6 +14,7 @@ import {
   Flag,
   FlaskConical,
   House,
+  CircleHelp,
   LayoutDashboard,
   MessageSquare,
   PanelLeftClose,
@@ -21,6 +30,17 @@ import { Tooltip } from '@/components/Tooltip'
 // Fixed collapsed width (icon-only rail, never resizable) — the counterpart
 // to `railWidth` in stores/ui.ts, which only governs the expanded state.
 const RAIL_WIDTH_COLLAPSED = 76
+const NARROW_RAIL_QUERY = '(max-width: 767px)'
+
+function subscribeToNarrowRail(onChange: () => void) {
+  const media = window.matchMedia?.(NARROW_RAIL_QUERY)
+  media?.addEventListener('change', onChange)
+  return () => media?.removeEventListener('change', onChange)
+}
+
+function isNarrowRail() {
+  return window.matchMedia?.(NARROW_RAIL_QUERY).matches ?? false
+}
 
 // Keyboard step for the resize handle (role="separator"), so the control is
 // operable without a pointer per the WAI-ARIA window-splitter pattern.
@@ -149,8 +169,16 @@ function NavSection({
  * is being dragged, so the edge tracks the pointer 1:1 instead of lagging
  * behind an easing curve.
  */
-export function Rail() {
-  const railCollapsed = useUiStore((state) => state.railCollapsed)
+export function Rail({
+  helpRef,
+  onHelp,
+}: {
+  helpRef?: Ref<HTMLButtonElement>
+  onHelp: (launcher: HTMLButtonElement) => void
+}) {
+  const narrow = useSyncExternalStore(subscribeToNarrowRail, isNarrowRail)
+  const preferCollapsed = useUiStore((state) => state.railCollapsed)
+  const railCollapsed = narrow || preferCollapsed
   const toggleRail = useUiStore((state) => state.toggleRail)
   const railWidth = useUiStore((state) => state.railWidth)
   const setRailWidth = useUiStore((state) => state.setRailWidth)
@@ -170,7 +198,7 @@ export function Rail() {
   }
 
   function handleResizeMove(event: PointerEvent<HTMLDivElement>) {
-    if (!isResizing) return
+    if (!isResizing || railCollapsed) return
     const delta = event.clientX - dragStartRef.current.x
     setRailWidth(dragStartRef.current.width + delta)
   }
@@ -207,6 +235,7 @@ export function Rail() {
           continuous chrome line across the top of the app. */}
       <Link
         to="/"
+        aria-label="F1 StratLab"
         activeOptions={{ exact: true }}
         className={cn(
           'flex h-14 shrink-0 items-center gap-2.5 border-b border-hairline',
@@ -367,28 +396,48 @@ export function Rail() {
 
       <div
         className={cn(
-          'flex items-center border-t border-hairline p-3',
-          railCollapsed ? 'justify-center' : 'justify-between',
+          'flex items-center gap-1 border-t border-hairline p-3',
+          railCollapsed ? 'flex-col' : 'justify-between',
         )}
       >
         <span className={cn('font-mono text-[10px] text-fg-4', railCollapsed && 'hidden')}>
           v{__APP_VERSION__}
         </span>
-        <Tooltip content={railCollapsed ? 'Expand navigation' : 'Collapse navigation'} side="right">
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label={railCollapsed ? 'Expand navigation' : 'Collapse navigation'}
-            onClick={toggleRail}
-            className="size-8 p-0"
-          >
-            {railCollapsed ? (
-              <PanelLeftOpen className="size-4" aria-hidden="true" />
-            ) : (
-              <PanelLeftClose className="size-4" aria-hidden="true" />
-            )}
-          </Button>
-        </Tooltip>
+        <div className={cn('flex gap-1', railCollapsed && 'flex-col')}>
+          <Tooltip content="Help" side="right">
+            <Button
+              ref={helpRef}
+              variant="ghost"
+              size="sm"
+              aria-label="Help"
+              aria-haspopup="dialog"
+              onClick={(event) => onHelp(event.currentTarget)}
+              className="size-8 p-0"
+            >
+              <CircleHelp className="size-4" aria-hidden="true" />
+            </Button>
+          </Tooltip>
+          {!narrow && (
+            <Tooltip
+              content={railCollapsed ? 'Expand navigation' : 'Collapse navigation'}
+              side="right"
+            >
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={railCollapsed ? 'Expand navigation' : 'Collapse navigation'}
+                onClick={toggleRail}
+                className="size-8 p-0"
+              >
+                {railCollapsed ? (
+                  <PanelLeftOpen className="size-4" aria-hidden="true" />
+                ) : (
+                  <PanelLeftClose className="size-4" aria-hidden="true" />
+                )}
+              </Button>
+            </Tooltip>
+          )}
+        </div>
       </div>
 
       {/* Drag-to-resize handle. Absolutely positioned against the `sticky`

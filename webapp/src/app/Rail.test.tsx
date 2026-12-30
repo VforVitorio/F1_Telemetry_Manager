@@ -1,5 +1,5 @@
-import { afterEach, describe, it, expect } from 'vitest'
-import { cleanup, render, screen, fireEvent } from '@testing-library/react'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { act, cleanup, render, screen, fireEvent } from '@testing-library/react'
 import {
   createRootRoute,
   createRoute,
@@ -22,7 +22,7 @@ function renderRail() {
   const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/',
-    component: () => <Rail />,
+    component: () => <Rail onHelp={() => {}} />,
   })
   const router = createRouter({
     routeTree: rootRoute.addChildren([indexRoute]),
@@ -55,6 +55,7 @@ const SECTION_LABELS = ['Telemetry', 'Pit wall', 'Assist']
 describe('Rail', () => {
   afterEach(() => {
     cleanup()
+    vi.unstubAllGlobals()
     useUiStore.setState({ railCollapsed: useUiStore.getInitialState().railCollapsed })
   })
 
@@ -100,5 +101,27 @@ describe('Rail', () => {
     }
     expect(screen.getByText('Dashboard')).not.toHaveClass('hidden')
     expect(screen.getByText('F1 StratLab')).not.toHaveClass('hidden')
+  })
+
+  it('compacts at narrow widths without changing the saved desktop rail', async () => {
+    let narrow = true
+    const media = new EventTarget()
+    vi.stubGlobal('matchMedia', () => Object.assign(media, { matches: narrow }))
+    useUiStore.setState({ railCollapsed: false })
+    const desktopWidth = useUiStore.getState().railWidth
+    renderRail()
+
+    await screen.findByRole('button', { name: 'Help' })
+    expect(screen.getByRole('navigation', { name: 'Primary' })).toHaveStyle({ width: '76px' })
+    expect(screen.queryByRole('button', { name: /expand|collapse navigation/i })).toBeNull()
+    expect(screen.queryByRole('separator', { name: 'Resize navigation' })).toBeNull()
+    expect(useUiStore.getState().railCollapsed).toBe(false)
+
+    narrow = false
+    act(() => media.dispatchEvent(new Event('change')))
+    expect(screen.getByRole('navigation', { name: 'Primary' })).toHaveStyle({
+      width: `${desktopWidth}px`,
+    })
+    expect(screen.getByRole('button', { name: 'Collapse navigation' })).toBeVisible()
   })
 })

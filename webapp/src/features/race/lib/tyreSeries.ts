@@ -23,7 +23,7 @@ import { getDriverColor, getDriverTextColor, resolvePilotColor } from '@/lib/dri
 import { compoundLabel, compoundVariant } from '@/lib/compounds'
 import { interp } from '@/lib/interp'
 import type { Theme } from '@/stores/ui'
-import type { TyreChartKey } from '../store'
+import type { TyreChartKey } from './tyreChartKeys'
 
 const MONO = "'JetBrains Mono Variable', ui-monospace, monospace"
 
