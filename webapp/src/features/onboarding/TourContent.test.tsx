@@ -92,9 +92,14 @@ describe('isolated tutorial', () => {
         )
         expect(screen.getByRole('heading', { name: stop.title })).toBeVisible()
         const preview = container.querySelector<HTMLElement>('[inert]')!
-        const targets = preview.querySelectorAll('[data-tour-target]')
+        const targets = preview.querySelectorAll<HTMLElement>('[data-tour-anchor]')
         expect(targets).toHaveLength(1)
-        expect(targets[0]).toHaveAttribute('data-tour-target', stop.target)
+        expect(targets[0]).toHaveAttribute('data-tour-anchor', stop.target)
+        const lesson = container.querySelector('[data-tour-card]')
+        expect(lesson).not.toContainElement(targets[0])
+        expect(lesson).toContainElement(
+          screen.getByRole('button', { name: index === stops.length - 1 ? 'Finish' : 'Next' }),
+        )
         if (index === 0) {
           expect(within(preview).getByRole('img', { name: stop.label })).toBeInTheDocument()
         } else {
@@ -108,9 +113,20 @@ describe('isolated tutorial', () => {
       expect(screen.getByText(/sends the prompt immediately/)).toBeVisible()
       expect(screen.getByText(/local LM Studio connection status/)).toBeVisible()
 
-      click('Back')
-      expect(screen.getByRole('status')).toHaveTextContent('Step 5 of 6. Race Analysis')
-      click('Next')
+      const back = screen.getByRole('button', { name: 'Back' })
+      back.focus()
+      for (let index = stops.length - 2; index >= 0; index--) {
+        click('Back')
+        expect(screen.getByRole('status')).toHaveTextContent(
+          `Step ${index + 1} of 6. ${stops[index].title}`,
+        )
+        expect(container.querySelector('[data-tour-anchor]')).toHaveAttribute(
+          'data-tour-anchor',
+          stops[index].target,
+        )
+        expect(back).toHaveFocus()
+      }
+      for (let index = 1; index < stops.length; index++) click('Next')
       click('Finish')
       expect(onClose).toHaveBeenCalledOnce()
       expect(screen.queryByRole('status')).not.toBeInTheDocument()

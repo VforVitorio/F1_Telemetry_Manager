@@ -93,7 +93,7 @@ export function Shell() {
           <Dialog.Content
             ref={dialogRef}
             aria-modal="true"
-            className="fixed top-1/2 left-1/2 max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-5xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-divider bg-bg-3 p-4 shadow-[var(--shadow-elev)] sm:p-6"
+            className="fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-5xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-divider bg-bg-3 p-4 shadow-[var(--shadow-elev)] sm:p-6"
             style={{ zIndex: Z.modal }}
             onPointerDownOutside={(event) => event.preventDefault()}
             onKeyDown={(event) => event.stopPropagation()}
@@ -105,7 +105,7 @@ export function Shell() {
               }
             }}
           >
-            <div className="mb-4 flex items-start justify-between gap-4">
+            <div className="mb-3 flex shrink-0 items-start justify-between gap-4">
               <div>
                 <Dialog.Title className="font-display text-lg text-fg-1">
                   StratLab tutorial
@@ -119,7 +119,7 @@ export function Shell() {
                   aria-label="Close tutorial"
                   variant="ghost"
                   size="sm"
-                  className="size-8 p-0"
+                  className="size-8 p-0 motion-reduce:transition-none"
                 >
                   <X aria-hidden="true" className="size-4" />
                 </Button>
