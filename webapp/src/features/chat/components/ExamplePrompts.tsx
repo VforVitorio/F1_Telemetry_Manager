@@ -1,7 +1,7 @@
 import { CircleGauge, Disc3, Gavel, Route, type LucideIcon } from 'lucide-react'
 import { Card } from '@/components/Card'
 
-interface ExamplePrompt {
+export interface ExamplePrompt {
   Icon: LucideIcon
   label: string
   prompt: string
@@ -28,6 +28,7 @@ const EXAMPLE_PROMPTS: ExamplePrompt[] = [
 
 export interface ExamplePromptsProps {
   onSelect: (prompt: string) => void
+  prompts?: readonly ExamplePrompt[]
 }
 
 /**
@@ -37,7 +38,7 @@ export interface ExamplePromptsProps {
  * prefill — so each card shows the actual prompt it will send, keeping the
  * click informed rather than a surprise.
  */
-export function ExamplePrompts({ onSelect }: ExamplePromptsProps) {
+export function ExamplePrompts({ onSelect, prompts = EXAMPLE_PROMPTS }: ExamplePromptsProps) {
   return (
     <div className="flex flex-col items-center gap-6 px-6 py-10 text-center">
       <div className="flex flex-col items-center gap-2">
@@ -52,7 +53,7 @@ export function ExamplePrompts({ onSelect }: ExamplePromptsProps) {
         </p>
       </div>
       <div className="grid w-full max-w-xl grid-cols-1 gap-2.5 sm:grid-cols-2">
-        {EXAMPLE_PROMPTS.map(({ Icon, label, prompt }) => (
+        {prompts.map(({ Icon, label, prompt }) => (
           <Card
             key={label}
             role="button"

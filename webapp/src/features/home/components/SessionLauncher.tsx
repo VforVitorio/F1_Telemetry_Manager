@@ -7,17 +7,76 @@
 // just picked, instead of starting cold — the whole point of the launcher.
 
 import { Link } from '@tanstack/react-router'
+import { useId, useState } from 'react'
 import { ArrowRightLeft, Crosshair, Gauge, type LucideIcon } from 'lucide-react'
 import { SectionHeader } from '@/features/dashboard/components/SectionHeader'
 import { SelectorsToolbar } from '@/features/dashboard/components/SelectorsToolbar'
-import { toRaw, type DashboardSearch } from '@/features/dashboard/search'
+import { applySelectionPatch, toRaw, type DashboardSearch } from '@/features/dashboard/search'
+import { STRATEGY_YEAR } from '@/features/strategy/search'
 import { Card } from '@/components/Card'
 import { Button } from '@/components/Button'
+import { Modal } from '@/components/Modal'
+import { SESSION_SELECTION_GUIDANCE, useCatalogSelection } from '../sessionSetup'
 import { useSessionsStore, type SessionSurface } from '../sessionsStore'
 
 export interface SessionLauncherProps {
   value: DashboardSearch
+  setupValue: DashboardSearch
+  pendingDrivers: boolean
+  catalogStatus?: string
+  setupOpen: boolean
+  onSetupOpenChange: (open: boolean) => void
   onChange: (patch: Partial<DashboardSearch>) => void
+  onApplySetup: (selection: DashboardSearch) => void
+}
+
+function SessionSetupForm({
+  initialValue,
+  onCancel,
+  onApply,
+}: {
+  initialValue: DashboardSearch
+  onCancel: () => void
+  onApply: (selection: DashboardSearch) => void
+}) {
+  const [draft, setDraft] = useState(initialValue)
+  const { selection, pendingDrivers, status } = useCatalogSelection(draft)
+  const canApply = !!selection.session && !pendingDrivers
+  const guidanceId = useId()
+  const statusId = useId()
+
+  return (
+    <div className="space-y-4">
+      <p id={guidanceId} className="text-pretty text-sm text-fg-2">
+        {SESSION_SELECTION_GUIDANCE}
+      </p>
+      <SelectorsToolbar
+        value={selection}
+        onChange={(patch) => {
+          const next = applySelectionPatch(selection, patch)
+          if (next !== selection) setDraft(next)
+        }}
+      />
+      <p id={statusId} role="status" className="text-pretty text-sm text-fg-2 empty:hidden">
+        {status}
+      </p>
+      <div className="flex flex-wrap justify-end gap-2 border-t border-hairline pt-4">
+        <Button size="sm" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button
+          size="sm"
+          disabled={!canApply}
+          aria-describedby={
+            canApply ? undefined : status ? `${guidanceId} ${statusId}` : guidanceId
+          }
+          onClick={() => onApply(selection)}
+        >
+          Apply
+        </Button>
+      </div>
+    </div>
+  )
 }
 
 /** Icon + label, shared by both the enabled-Link and the disabled-Button
@@ -56,8 +115,24 @@ function ActionContent({ icon: Icon, label }: { icon: LucideIcon; label: string 
  * the generic to `string`. A disabled Button is rendered standalone, never
  * nested inside a Link — the Link only exists once the action is real.
  */
-export function SessionLauncher({ value, onChange }: SessionLauncherProps) {
-  const ready = value.year != null && !!value.gp && !!value.session
+export function SessionLauncher({
+  value,
+  setupValue,
+  pendingDrivers,
+  catalogStatus,
+  setupOpen,
+  onSetupOpenChange,
+  onChange,
+  onApplySetup,
+}: SessionLauncherProps) {
+  const guidanceId = useId()
+  const catalogStatusId = useId()
+  const strategyNoteId = useId()
+  const hasSession = value.year != null && !!value.gp && !!value.session
+  const ready = hasSession && !pendingDrivers
+  const otherSeason = value.year != null && value.year !== STRATEGY_YEAR
+  const strategyReady = ready && value.year === STRATEGY_YEAR
+  const blockedReasonId = pendingDrivers ? catalogStatusId : guidanceId
   const recordSession = useSessionsStore((state) => state.recordSession)
 
   /** Persist the launch into the recents panel (#186). Guarded on the same
@@ -72,8 +147,31 @@ export function SessionLauncher({ value, onChange }: SessionLauncherProps) {
   }
 
   return (
-    <Card elevation="glow" className="flex flex-col gap-5 p-6">
-      <SectionHeader title="Launch a session" />
+    <Card elevation="glow" className="flex flex-col gap-5 p-4 sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <SectionHeader title="Launch a session" />
+        <Modal
+          open={setupOpen}
+          onOpenChange={onSetupOpenChange}
+          trigger={
+            <Button size="sm" variant="ghost">
+              Set up session
+            </Button>
+          }
+          title="Set up session"
+          description="Apply saves the year, Grand Prix, session and any selected drivers in this browser."
+          className="max-h-[calc(100dvh-2rem)] max-w-3xl overflow-y-auto p-4 sm:p-6"
+        >
+          <SessionSetupForm
+            initialValue={setupValue}
+            onCancel={() => onSetupOpenChange(false)}
+            onApply={(next) => {
+              onApplySetup(next)
+              onSetupOpenChange(false)
+            }}
+          />
+        </Modal>
+      </div>
       <SelectorsToolbar value={value} onChange={onChange} />
 
       <div className="flex flex-wrap items-center gap-2 border-t border-hairline pt-4">
@@ -84,7 +182,7 @@ export function SessionLauncher({ value, onChange }: SessionLauncherProps) {
             </Button>
           </Link>
         ) : (
-          <Button size="md" disabled>
+          <Button size="md" disabled aria-describedby={blockedReasonId}>
             <ActionContent icon={Gauge} label="Open in Dashboard" />
           </Button>
         )}
@@ -96,12 +194,12 @@ export function SessionLauncher({ value, onChange }: SessionLauncherProps) {
             </Button>
           </Link>
         ) : (
-          <Button variant="ghost" disabled>
+          <Button variant="ghost" disabled aria-describedby={blockedReasonId}>
             <ActionContent icon={ArrowRightLeft} label="Comparison" />
           </Button>
         )}
 
-        {ready ? (
+        {strategyReady ? (
           // Strategy is live (#35). Map the launcher selection onto the Strategy
           // scenario shape: GP carries over, the first two picked drivers become
           // the driver + optional rival for the pit-wall duel.
@@ -119,15 +217,28 @@ export function SessionLauncher({ value, onChange }: SessionLauncherProps) {
             </Button>
           </Link>
         ) : (
-          <Button variant="ghost" disabled>
+          <Button
+            variant="ghost"
+            disabled
+            aria-describedby={otherSeason ? strategyNoteId : blockedReasonId}
+          >
             <ActionContent icon={Crosshair} label="Strategy" />
           </Button>
         )}
-
-        <span className="ml-auto text-xs text-fg-4">
-          Selections carry over — the link is shareable.
-        </span>
       </div>
+      {!hasSession ? (
+        <p id={guidanceId} className="text-pretty text-sm text-fg-2">
+          {SESSION_SELECTION_GUIDANCE}
+        </p>
+      ) : null}
+      {otherSeason ? (
+        <p id={strategyNoteId} className="text-pretty text-sm text-fg-2">
+          Strategy is available for {STRATEGY_YEAR} sessions.
+        </p>
+      ) : null}
+      <p id={catalogStatusId} role="status" className="text-pretty text-sm text-fg-2 empty:hidden">
+        {catalogStatus}
+      </p>
     </Card>
   )
 }

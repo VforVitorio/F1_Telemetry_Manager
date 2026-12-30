@@ -12,6 +12,9 @@ export type TrackMode = 'dominance' | 'speed' | 'gain'
 /** Replay lifecycle inside a loaded comparison (page adds idle/comparing/error). */
 export type ReplayStatus = 'ready' | 'playing' | 'paused' | 'finished'
 
+export const REPLAY_SPEEDS = [0.25, 0.5, 1, 2] as const
+export type ReplaySpeed = (typeof REPLAY_SPEEDS)[number]
+
 /** One driver, baked to Float32Arrays with time-domain samplers. All arrays share
  *  the common 500-pt distance grid; `timeAtDistance` is strictly increasing and
  *  scaled to the real lap time. */
@@ -115,6 +118,13 @@ export interface ReplayModel {
   sectorTimes: number[]
   /** Resolve the render frame at elapsed time `t`. */
   frameAt(t: number): ReplayFrame
+}
+
+/** Replay data used by the transport and its gap readout. */
+export interface ReplayTransportModel extends Pick<ReplayModel, 'duration' | 'sectorTimes'> {
+  pilots: [Pick<PilotModel, 'code' | 'color'>, Pick<PilotModel, 'code' | 'color'>]
+  winner: Pick<WinnerMeta, 'winnerIndex' | 'winnerCode' | 'gapSeconds'>
+  frameAt(t: number): Pick<ReplayFrame, 'leaderIndex' | 'gapSeconds'>
 }
 
 // ── The clock seam (worker E implements the hook returning this) ─────────────

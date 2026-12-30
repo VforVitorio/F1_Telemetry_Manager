@@ -58,7 +58,7 @@ These are backend/packaging bugs that bite SPA devs running the backend locally.
 ## Sprint 5 — Onboarding, Home & cutover (W9 + W10) · Size M+M+S
 | Issue | Type | Scope | Deps |
 |---|---|---|---|
-| S5-1 | `feat` | **Onboarding** §4.6 (NEW work — see open Q1) — welcome overlay → 3-step guided setup → 4-mark tour → warmup ping. Gate `f1sl.onboarded.v1` | S2-1, S2-2, S3-1, S4-1 (tour anchors) |
+| S5-1 | `feat` | [#41](https://github.com/VforVitorio/F1_Telemetry_Manager/issues/41) supersedes the original onboarding sketch. Home offers optional session setup. Help opens six local examples without warming a session. | S2-1, S2-2, S3-1, S4-1 |
 | S5-2 | `feat` | **Home** §4.2 — Three.js track-ribbon hero (WebGL-optional, static `--grad-hero` fallback), 3 quick-start cards, recent-activity from localStorage | S1-4 |
 | S5-3 | `chore` | **Cutover** — SPA takes :8501, remove Streamlit from compose (kept one release behind `--profile legacy`, then delete), README/INSTALL/thesis-doc paths, full §6 regression + dossier-PNG visual pass, bump submodule pointer in parent | all |
 
