@@ -27,6 +27,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from importlib import import_module
+from inspect import signature
 from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING, Any, Callable, Generator, Literal, Optional
@@ -48,6 +49,7 @@ _REPO_ROOT = get_repo_root()
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from backend.services.strategy_data import _scheduled_laps  # noqa: E402
 from backend.utils.laps_cache import get_laps_df  # noqa: E402
 from src.f1_strat_manager.gp_slugs import resolve_gp_key  # noqa: E402
 from src.simulation.replay_engine import RaceReplayEngine  # noqa: E402
@@ -770,8 +772,16 @@ def _prepare_replay(config: SimConfig) -> _PreparedReplay:
         raise SimulationNotFound("No replay data for the requested race.")
 
     try:
+        # Telemetry CI also runs against a parent without this constructor option.
+        schedule_kwargs: dict[str, Any] = {}
+        if "scheduled_laps" in signature(RaceReplayEngine).parameters:
+            schedule_kwargs["scheduled_laps"] = _scheduled_laps(race_dir, config.year, config.gp)
         engine = RaceReplayEngine(
-            race_dir, driver_code=config.driver, team=config.team, interval_seconds=0.0
+            race_dir,
+            driver_code=config.driver,
+            team=config.team,
+            interval_seconds=0.0,
+            **schedule_kwargs,
         )
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         raise SimulationDataUnavailable from exc
