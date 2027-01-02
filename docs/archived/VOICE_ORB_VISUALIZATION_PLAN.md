@@ -1,5 +1,7 @@
 # Voice Orb Visualization Implementation Plan
 
+> Archived Streamlit-era plan. The [installation guide](../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 Complete plan for implementing ChatGPT-style voice orb using React Audio Visualizers in Streamlit.
 
 ## 📋 Overview

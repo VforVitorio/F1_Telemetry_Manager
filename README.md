@@ -4,9 +4,9 @@
 
 ### *FastAPI backend and React web app (post-race UI) for F1 StratLab.*
 
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE) [![Python](https://img.shields.io/badge/python-3.11--3.12-blue)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/FastAPI-0.136-teal)](https://fastapi.tiangolo.com/) [![React](https://img.shields.io/badge/React-19-149eca)](https://react.dev/) [![Vite](https://img.shields.io/badge/Vite-7-646cff)](https://vite.dev/) [![FastMCP](https://img.shields.io/badge/FastMCP-3.x-purple)](https://github.com/jlowin/fastmcp) [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/VforVitorio/F1_Telemetry_Manager)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE) [![Python](https://img.shields.io/badge/python-3.11--3.12-blue)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/FastAPI-0.136-teal)](https://fastapi.tiangolo.com/) [![React](https://img.shields.io/badge/React-19-149eca)](https://react.dev/) [![Vite](https://img.shields.io/badge/Vite-8-646cff)](https://vite.dev/) [![FastMCP](https://img.shields.io/badge/FastMCP-3.x-purple)](https://github.com/jlowin/fastmcp) [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/VforVitorio/F1_Telemetry_Manager)
 
-[Parent project: F1 StratLab](https://github.com/VforVitorio/F1-StratLab) · [Architecture](docs/telemetry-architecture.md) · [Backend API reference](../../docs/pages/backend-api.md) · [Changelog](docs/CHANGELOG.md)
+[Parent project: F1 StratLab](https://github.com/VforVitorio/F1-StratLab) · [Historical architecture](docs/telemetry-architecture.md) · [Backend API reference](docs/API.md) · [Changelog](docs/CHANGELOG.md)
 
 </div>
 
@@ -24,10 +24,12 @@ submodule.
 
 | Surface | Entry point | What it does |
 | --- | --- | --- |
-| **FastAPI backend** | `uv run uvicorn backend.main:app --port 8000` | REST endpoints for telemetry, comparison, circuit domination, strategy and chat. Mounts a FastMCP server at `/mcp/` exposing the strategy agents as tools. |
+| **FastAPI backend** | `uv run uvicorn backend.main:app --port 8000` | REST endpoints for telemetry, comparison, circuit domination, strategy and chat. It can mount an external FastMCP server at `/mcp/` when `F1_MCP_ENABLED=true`. |
 | **React web app** | `docker compose up` (service `webapp`) *or* `cd webapp && npm run dev` | Post-race SPA: telemetry dashboard, 60fps driver comparison, ML model lab, multi-agent strategy, race analysis, and a streaming AI chat that renders tool results (cards + ECharts) inline. Reports, sessions, image attach. |
 
-The chat pipeline runs in-process against the strategy agents through a tool-calling loop (OpenAI tool contract); the same tools are exposed externally over MCP, so Claude Desktop, Cursor or any MCP client can drive the agents directly.
+Chat uses an in-process tool-calling loop with the OpenAI tool contract. With
+`F1_MCP_ENABLED=true`, an external MCP client such as Claude Desktop or Cursor
+can reach those tools over `/mcp/`.
 
 ## How to run
 
@@ -40,6 +42,10 @@ docker compose up
 `docker compose up` publishes the backend on `127.0.0.1:8000` and the React web app on `127.0.0.1:8501` by default. The backend remains reachable by the web container over the private Compose network. Set `F1_PUBLISH_HOST=0.0.0.0` and configure `F1_API_KEY` only when direct network access to the API is required. The web app stays on loopback. The legacy Streamlit and voice surfaces are not part of `main`; their last complete submodule tree is preserved in this repository's `legacy_version` branch.
 
 For a ChatGPT subscription, use the parent F1 StratLab checkout and its [native web launcher](https://github.com/VforVitorio/F1-StratLab/blob/main/INSTALL.md#native-web-app-for-the-chatgpt-plan). Run `uv run --locked f1-webapp --provider chatgpt` from the parent after building the web app. Open [Chat](http://127.0.0.1:5188/chat) and choose **ChatGPT plan** to configure the account, models and reasoning shared with Arcade and CLI. Keep account credentials on the host.
+
+On **Home**, **Set up session** saves a year, Grand Prix, session and optional
+drivers. **Help** opens six Bahrain 2025 examples. It leaves the saved session
+and chat draft in place and makes no model requests.
 
 The submodule Compose file is intended to run from a parent F1 StratLab
 checkout. It mounts `../../src` and `../../data` from that checkout and reads
@@ -67,7 +73,8 @@ Requires Python 3.11 or 3.12.
 
 ## What the backend exposes
 
-All endpoints sit under `/api/v1`. The full reference lives at [`docs/pages/backend-api.md`](../../docs/pages/backend-api.md) in the parent repo; the short version:
+The REST routers use `/api/v1`. The [`docs/pages/backend-api.md` page](https://github.com/VforVitorio/F1-StratLab/blob/main/docs/pages/backend-api.md) in the parent repository
+lists the full contract. `GET /health` checks liveness and `/docs` opens Swagger UI.
 
 - **`/telemetry`**: GPs, sessions, drivers, lap times, per-lap telemetry, aggregated data (FastF1).
 - **`/comparison/compare`**, two-driver fastest-lap comparison with synchronised delta.
@@ -99,9 +106,10 @@ populated cache.
 
 ## Tech stack
 
-Backend: FastAPI 0.136, Pydantic 2.13, FastF1 3.4, FastMCP 3.2.
+Backend: FastAPI 0.136, Pydantic 2.13, FastF1 3.4, FastMCP 3.4.10.
 Frontend (web app): React 19, Vite, TypeScript, Tailwind v4, ECharts, TanStack Router/Query, Zustand.
-AI: OpenAI-compatible LLM (LM Studio local server or OpenAI API).
+Inference uses LM Studio on a local server, the separately billed OpenAI API,
+or an eligible ChatGPT account through the parent native launcher.
 
 ## Frontend migration, done (v2)
 

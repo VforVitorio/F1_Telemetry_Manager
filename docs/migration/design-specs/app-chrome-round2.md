@@ -1,5 +1,7 @@
 # App Chrome + Design System — Round 2 Plan
 
+> Historical React migration record. The [installation guide](../../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 > Execution plan (Fable, 2026-07-14). Refinements to the app SHELL (rail + header) and the design system underneath it: light theme + toggle, rail redesign, a typography/colour rulebook, and a future onboarding sketch. Plan only — build next session, one PR per item, screenshot-verified on the golden session (2023 Monaco R, VER,LEC), dark AND light once item 1 lands.
 
 ## 1. Scope, references & key discoveries

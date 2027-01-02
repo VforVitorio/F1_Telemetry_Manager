@@ -1,5 +1,7 @@
 # F1 StratLab Telemetry — Streamlit → Local Web App MIGRATION PLAN
 
+> Historical React migration record. The [installation guide](../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 > Decision-grade plan. Produced 2026-07-04 by the Fable 5 planning agent from: the visual dossier
 > (`migration-dossier/SCREENS.md` + 37 live PNGs), the current code (`src/telemetry/frontend/` ~14,767 Python LOC,
 > `src/telemetry/backend/`), the brand tokens (`docs/styles/tokens.css`), and the compose/launch reality

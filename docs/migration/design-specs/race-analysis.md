@@ -1,5 +1,7 @@
 # Race Analysis — Design-First Spec (issues #36/#37)
 
+> Historical React migration record. The [installation guide](../../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 > Design-first blueprint (Fable, 2026-07-14). Take the Streamlit Race Analysis tab's functionality and build the elevated migrated interface, NOT a port. Inherits the Dashboard grammar (URL=selectors, Zustand=UI, TanStack Query=data, ECharts+F1_THEME, design-system primitives) and the shared decisions in `strategy.md` / `comparison.md` (CompoundPill, raw↔component URL boundary, state-tier contract, never-auto-fire-LLM rule).
 
 ## 1. Purpose & the job

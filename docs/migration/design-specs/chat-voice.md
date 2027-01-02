@@ -1,5 +1,7 @@
 # AI Chat + Voice — Design-First Spec (issues #39 + #40)
 
+> Historical React migration record. The [installation guide](../../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 > Design-first blueprint (Fable, 2026-07-14). Take the Streamlit AI Chat + Voice functionality and build the elevated migrated interface, NOT a port. Inherits the Dashboard grammar (URL=selectors, Zustand=UI, TanStack Query=data, ECharts+F1_THEME, design-system primitives) and the shared vocabulary from `strategy.md`/`model-lab.md` (`ActionBadge`, `CompoundPill`, `ConfidenceDial`, `NlpMessageCard`, state tiers, deep-links-never-auto-fire). Sources: `frontend/pages/chat.py` (532), `frontend/components/chatbot/*` (~1.5k), `frontend/components/voice/*` + `streamlit_audio_viz` (React+ogl orb), `frontend/services/{chat_service,voice_api}.py`, `frontend/utils/{chat_state,chat_navigation,report_storage}.py`, `backend/api/v1/endpoints/{chat,voice}.py`, `backend/services/chatbot/chat_engine.py`, `backend/models/tool_schemas.py`, MIGRATION_PLAN §6.6/§6.7/§6.8/E4/E5/E8/W7/W8, `st_6_AI_Chat.png`.
 
 ## 1. Purpose & the job

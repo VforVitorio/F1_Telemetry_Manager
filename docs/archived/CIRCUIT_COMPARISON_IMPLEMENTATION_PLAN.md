@@ -1,5 +1,7 @@
 # Circuit Comparison Page - Implementation Plan
 
+> Archived Streamlit-era plan. The [installation guide](../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 ## Overview
 
 ### Objective

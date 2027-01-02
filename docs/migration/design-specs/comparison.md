@@ -1,5 +1,7 @@
 # Comparison — Design-First Spec (issue #36, flagship)
 
+> Historical React migration record. The [installation guide](../../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 > Design-first blueprint (Fable, 2026-07-14). The app's demo centerpiece. Sources: `frontend/pages/comparison.py`, `frontend/components/comparison/synchronized_comparison_animation.py` (1116 LOC), `backend/api/v1/endpoints/comparison.py`, `backend/services/comparison_service.py`, MIGRATION_PLAN §1.2/§2.4-P4-2/§3.5/§4.2/§6.5/E3/W4, `st_5_Comparison.png`. `comparison/legacy/*` is dead — ignore.
 
 ## 1. Purpose & the job
