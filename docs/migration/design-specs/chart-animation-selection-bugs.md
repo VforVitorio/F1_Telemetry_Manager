@@ -1,5 +1,7 @@
 # Diagnostic spec — chart entrance animation (BUG A) + fast-selection flakiness (BUG B)
 
+> Historical React migration record. The [installation guide](../../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 > Root-cause audit (Fable, 2026-07-15), verified against the **installed** libraries
 > (echarts 6.1.0, echarts-for-react 3.0.6, zustand 5.0.14, TanStack Query 5.101.2,
 > React 19.2.7). Diagnosis only — the fix is a follow-up. All paths relative to

@@ -1,5 +1,7 @@
 # Strategy — Design-First Spec (issue #35)
 
+> Historical React migration record. The [installation guide](../../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 > Design-first blueprint (Fable, 2026-07-14). Take the Streamlit Strategy tab's functionality and build the elevated migrated interface, NOT a 1:1 port. Inherits the Dashboard grammar (URL=selectors, Zustand=UI, TanStack Query=data, ECharts, design-system primitives).
 
 ## 1. Purpose & the job

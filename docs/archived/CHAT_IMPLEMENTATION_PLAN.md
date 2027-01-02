@@ -1,5 +1,7 @@
 # Chat Implementation Plan - F1 Telemetry Manager
 
+> Archived Streamlit-era plan. The [installation guide](../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 ## Overview
 Implementation of an AI-powered chat assistant ("Caronte") using LM Studio for local LLM inference. The chat will support text and multimodal interactions (images), maintain conversation history, and provide F1-specific insights.
 

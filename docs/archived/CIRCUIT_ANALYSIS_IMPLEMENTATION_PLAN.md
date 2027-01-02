@@ -1,5 +1,7 @@
 # Circuit Domination + Telemetry Graphs Implementation Plan
 
+> Archived Streamlit-era plan. The [installation guide](../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 ## Objective
 Implement 8 telemetry visualizations:
 1. **CIRCUIT DOMINATION** (microsector visualization)

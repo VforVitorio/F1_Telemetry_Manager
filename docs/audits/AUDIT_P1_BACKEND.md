@@ -1,5 +1,7 @@
 # AUDIT P1 - FastAPI Web Backend (`src/telemetry/backend/`)
 
+> Historical backend audit. The [installation guide](../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 > Historical snapshot from 2026-07-04. The packaging findings in this report
 > predate the uv manifest and Docker migration. Use the current README and
 > setup documentation for live instructions; keep this file for provenance.

@@ -1,6 +1,8 @@
 
 # F1 Telemetry Manager - Product Roadmap
 
+> Historical roadmap for the Streamlit-era subproject. The [project README](../README.md) describes the current React app and FastAPI backend.
+
 **Current Version:** 1.1.0
 
 **Timeline:** v1.0 MVP (Sept-Oct 2025) → v1.1 (Oct-Nov 2025)

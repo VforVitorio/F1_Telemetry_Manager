@@ -1,5 +1,7 @@
 # Model Lab — Design-First Spec (issue #38)
 
+> Historical React migration record. The [installation guide](../../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 > Design-first blueprint (Fable, 2026-07-14). Take the Streamlit Model Lab's functionality and build the elevated migrated interface, NOT a port. Inherits the Dashboard grammar (URL=selectors, Zustand=UI, TanStack Query=data, ECharts+F1_THEME, design-system primitives) and the shared vocabulary from `strategy.md` (`ActionBadge`, `CompoundPill`, `ConfidenceDial`, state tiers, raw↔component URL boundary). Sources: `frontend/pages/model_lab.py` (930 LOC), `backend/api/v1/endpoints/strategy.py`, agent output dataclasses in `src/agents/*.py`, MIGRATION_PLAN §6.4/E10/W6, `st_4_Model_Lab.png`.
 
 ## 1. Purpose & the job

@@ -2,8 +2,9 @@
 # F1 Telemetry Manager - System Architecture
 
 > Historical document. This describes the pre-React Streamlit architecture
-> and old repository tree. Use `README.md` and the parent setup guide for the
-> current runtime.
+> and old repository tree. The [project `README.md`](../README.md),
+> [installation guide](instructions/INSTALL_INSTRUCTIONS.md) and [API index](API.md)
+> describe the current runtime.
 
 ## 📋 Document Overview
 

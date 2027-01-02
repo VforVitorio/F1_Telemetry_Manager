@@ -1,7 +1,8 @@
 # Multimodal Implementation - Vision Support
 
 > Historical document. The Streamlit and voice execution paths described here
-> are retained for migration history and are not current setup instructions.
+> are retained for migration history. See the [current web app](../README.md#two-surfaces)
+> for the React Chat surface.
 
 ## ✅ Status: COMPLETED & OPTIMIZED
 

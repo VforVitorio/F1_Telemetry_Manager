@@ -1,5 +1,7 @@
 # Frontend migration — Fase C: epic → sprints → issues → PRs
 
+> Historical React migration record. The [installation guide](../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 > Translation of `MIGRATION_PLAN.md` (Fable 5) into the GitHub working structure, per PROJECT_BOOTSTRAP §1b.
 > **Target repo = the submodule `VforVitorio/F1_Telemetry_Manager`** (the frontend lives there), tied to issue **#25**.
 > The parent `F1_Strat_Manager` only bumps the submodule pointer at cutover. Víctor creates the issues/commits

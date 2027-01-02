@@ -1,5 +1,7 @@
 # Changelog
 
+> Historical changelog for the standalone Streamlit releases. The [parent changelog](https://github.com/VforVitorio/F1-StratLab/blob/main/CHANGELOG.md) covers the current integration releases.
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
@@ -70,8 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - F1-specific Q&A chatbot with specialized prompts.
 - Session state management for persistence.
 
-[Unreleased]: https://github.com/your-username/your-repo/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/VforVitorio/F1_Telemetry_Manager/compare/bb1b039d382e04d852c79a725f9a1da3cb917abb...main
 
-[1.1.0]: https://github.com/your-username/your-repo/releases/tag/v1.1.0
+[1.1.0]: https://github.com/VforVitorio/F1_Telemetry_Manager/tree/bb1b039d382e04d852c79a725f9a1da3cb917abb
 
-[0.1.0]: https://github.com/your-username/your-repo/releases/tag/v0.1.0
+[0.1.0]: https://github.com/VforVitorio/F1_Telemetry_Manager/tree/bf64e17a726237991e850987abb804e1cfca713e

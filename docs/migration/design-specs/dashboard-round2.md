@@ -1,5 +1,7 @@
 # Dashboard - Round 2 Fixes Plan
 
+> Historical React migration record. The [installation guide](../../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 > Execution plan (Fable, 2026-07-14). Five refinements to the shipped Dashboard (issue #34 + elevation round 1), designed from the real code and the current screenshot (2023 Monaco R, VER/LEC). This is a build-tomorrow plan, not a design-first spec: each item carries root-cause/analysis, the concrete file:line change plan, and an S/M/L effort tag. All paths relative to `webapp/src/` unless noted. Golden verify session: **2023 Monaco R, VER+LEC** (only offline-cached FastF1 session).
 
 **Scope of files touched:**

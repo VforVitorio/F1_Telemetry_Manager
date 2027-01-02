@@ -8,8 +8,8 @@ active runtime.
 
 - Python 3.11 or 3.12
 - uv 0.9.13 or newer
-- Docker Desktop for the containerized stack
-- Node.js and npm, or Bun, for local webapp development
+- Docker Desktop on Windows or macOS, or Docker with Compose on Linux, for the containerized stack
+- Node.js 20.19+ or 22.12+ and npm for the web app. The frontend CI uses Bun.
 - The parent F1 StratLab repository, including its data and model caches, for
   strategy endpoints and full simulation
 
@@ -48,11 +48,23 @@ From the parent F1 StratLab repository:
 docker compose up --build
 ```
 
-The stack exposes the backend on port 8000 and the React webapp on port 8501.
+The stack binds to loopback by default, with the backend on port 8000 and the
+React web app on port 8501. Use `F1_LLM_PROVIDER=lmstudio` for local inference,
+or `F1_LLM_PROVIDER=openai` with `OPENAI_API_KEY` for API billing. With no
+provider configured, the stack can browse cached telemetry.
 The backend image uses Python 3.11, copies a pinned uv binary, and installs the
 full runtime with `uv sync --frozen --no-dev --no-install-project`. The host
 data directory is read-only except for the nested FastF1 cache and the RAG
 directory, which are writable mounts.
+
+## Native ChatGPT plan
+
+From the parent F1 StratLab checkout, follow the [native launcher setup](https://github.com/VforVitorio/F1-StratLab/blob/main/INSTALL.md#native-web-app-for-the-chatgpt-plan).
+Initialize the paired submodule, sync its locked environment, and build the
+web app before running `uv run --locked f1-webapp --provider chatgpt`. Open
+[local Chat](http://127.0.0.1:5188/chat) and choose **ChatGPT plan**. Browser
+authorization and credentials stay on the host. The saved model settings are
+shared with CLI and Arcade. Plan limits apply to these requests.
 
 ## Verification
 

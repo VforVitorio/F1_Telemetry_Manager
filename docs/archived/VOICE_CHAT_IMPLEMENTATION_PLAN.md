@@ -1,5 +1,7 @@
 # Voice Chat Implementation Plan - F1 Telemetry Manager
 
+> Archived Streamlit-era plan. The [installation guide](../instructions/INSTALL_INSTRUCTIONS.md) describes the current app.
+
 ## Overview
 
 Implementation of a voice chat system (STT + LLM + TTS) for hands-free interaction with the F1 analysis assistant. Users can toggle between traditional text chat and voice mode where they speak and receive spoken responses.
